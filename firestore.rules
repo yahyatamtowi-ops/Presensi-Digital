@@ -336,6 +336,31 @@ service cloud.firestore {
         data.updatedAt == request.time;
     }
 
+    function isValidServerVaultRecord(data, schoolId) {
+      return data.keys().hasAll([
+          'ownerId', 'vaultType', 'mode', 'ciphertext',
+          'maskedToken', 'label', 'activeSlot', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'vaultType', 'mode', 'ciphertext',
+          'maskedToken', 'label', 'activeSlot', 'updatedAt'
+        ]) &&
+        data.ownerId == schoolId &&
+        isValidId(data.ownerId) &&
+        data.vaultType == 'fonnte_primary' &&
+        data.mode in ['custom_encrypted', 'env_slot'] &&
+        data.ciphertext is string &&
+        data.ciphertext.size() <= 2048 &&
+        ((data.mode == 'custom_encrypted' &&
+          data.ciphertext.size() >= 40 &&
+          data.ciphertext.matches('^v1:[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$')) ||
+         (data.mode == 'env_slot' && data.ciphertext == '')) &&
+        isValidString(data.maskedToken, 0, 64) &&
+        isValidString(data.label, 0, 80) &&
+        data.activeSlot in ['primary', 'backup_2', 'backup_3', 'custom'] &&
+        data.updatedAt == request.time;
+    }
+
     function isValidAdminRole(data) {
       return data.keys().hasAll(['role', 'email', 'createdAt']) &&
         data.keys().hasOnly(['role', 'email', 'createdAt']) &&
@@ -529,6 +554,26 @@ service cloud.firestore {
           ]) &&
           isValidLateCorrectionRequest(request.resource.data, schoolId);
         allow delete: if isValidId(requestId) && canAccessSchoolSubdoc(schoolId);
+      }
+
+      // Server-Side Encrypted Integration Vault (AES-256-GCM ciphertext only; never listable)
+      match /serverVault/{vaultId} {
+        allow get: if isValidId(vaultId) && vaultId == 'fonnte_token' && canAccessSchoolSubdoc(schoolId);
+        allow list: if false;
+        allow create: if isValidId(vaultId) &&
+          vaultId == 'fonnte_token' &&
+          isValidServerVaultRecord(request.resource.data, schoolId) &&
+          canAccessSchoolSubdoc(schoolId);
+        allow update: if isValidId(vaultId) &&
+          vaultId == 'fonnte_token' &&
+          isValidServerVaultRecord(request.resource.data, schoolId) &&
+          canAccessSchoolSubdoc(schoolId) &&
+          request.resource.data.ownerId == resource.data.ownerId &&
+          request.resource.data.vaultType == resource.data.vaultType &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'mode', 'ciphertext', 'maskedToken', 'label', 'activeSlot', 'updatedAt'
+          ]);
+        allow delete: if isValidId(vaultId) && vaultId == 'fonnte_token' && canAccessSchoolSubdoc(schoolId);
       }
     }
   }

@@ -98,6 +98,8 @@ export interface FonnteTokenMeta {
   activeLabel: string;
   maskedToken: string;
   hasRuntimeOverride: boolean;
+  persistedAcrossDevices?: boolean;
+  storageSource?: 'env' | 'cloud_vault' | 'session_cookie' | 'memory' | 'none';
   availableEnvSlots: FonnteEnvSlotInfo[];
 }
 

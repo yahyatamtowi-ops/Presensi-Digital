@@ -724,6 +724,56 @@
         "tahun_ajaran",
         "updatedAt"
       ]
+    },
+    "ServerVaultRecord": {
+      "title": "ServerVaultRecord",
+      "description": "Penyimpanan terenkripsi sisi server (AES-256-GCM) untuk sinkronisasi otomatis token Fonnte lintas perangkat tanpa menyimpan token mentah di browser atau database.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "vaultType": {
+          "type": "string",
+          "enum": ["fonnte_primary"]
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["custom_encrypted", "env_slot"]
+        },
+        "ciphertext": {
+          "type": "string",
+          "maxLength": 2048
+        },
+        "maskedToken": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "activeSlot": {
+          "type": "string",
+          "enum": ["primary", "backup_2", "backup_3", "custom"]
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "vaultType",
+        "mode",
+        "ciphertext",
+        "maskedToken",
+        "label",
+        "activeSlot",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -780,6 +830,12 @@
         "$ref": "#/entities/LateCorrectionRequest"
       },
       "description": "Subkoleksi permohonan ubah kehadiran tepat waktu dari Wali Kelas ke Master Admin."
+    },
+    "/schools/{schoolId}/serverVault/{vaultId}": {
+      "schema": {
+        "$ref": "#/entities/ServerVaultRecord"
+      },
+      "description": "Subkoleksi brankas terenkripsi sisi server (AES-256-GCM) untuk sinkronisasi otomatis token Fonnte lintas perangkat."
     },
     "/admins/{adminId}": {
       "schema": {

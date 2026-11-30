@@ -2149,10 +2149,17 @@ export default function App() {
     const handleOnlineReconnect = () => {
       void probePrimaryFonnte();
     };
+    const handleVisibilityRefresh = () => {
+      if (document.visibilityState === 'visible') {
+        void probePrimaryFonnte();
+      }
+    };
     window.addEventListener('online', handleOnlineReconnect);
+    document.addEventListener('visibilitychange', handleVisibilityRefresh);
     return () => {
       cancelled = true;
       window.removeEventListener('online', handleOnlineReconnect);
+      document.removeEventListener('visibilitychange', handleVisibilityRefresh);
     };
   }, [session?.role]);
 

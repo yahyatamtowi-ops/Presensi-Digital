@@ -127,10 +127,12 @@ export function computeFonnteConnectionSummary(
 
   if (status.deviceStatus?.checked) {
     if (status.deviceStatus.connected) {
-      const isPrimary = !status.tokenMeta?.hasRuntimeOverride && status.tokenMeta?.activeSlot === 'primary';
+      const isAutomatic =
+        (!status.tokenMeta?.hasRuntimeOverride && status.tokenMeta?.activeSlot === 'primary') ||
+        Boolean(status.tokenMeta?.persistedAcrossDevices);
       return {
         state: 'auto_connected',
-        badgeText: isPrimary ? 'Terhubung Otomatis' : 'Terhubung',
+        badgeText: isAutomatic ? 'Terhubung Otomatis' : 'Terhubung',
         tone: 'emerald',
       };
     }
@@ -143,7 +145,9 @@ export function computeFonnteConnectionSummary(
 
   return {
     state: 'token_ready',
-    badgeText: 'Token Utama Aktif',
+    badgeText: status.tokenMeta?.persistedAcrossDevices
+      ? 'Token Aktif Lintas Perangkat'
+      : 'Token Utama Aktif',
     tone: 'emerald',
   };
 }

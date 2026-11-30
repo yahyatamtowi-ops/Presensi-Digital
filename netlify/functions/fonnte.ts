@@ -14,13 +14,22 @@ import {
   type FonnteQueueJob,
   type FonnteQueueSnapshot,
   type FonnteTokenMeta,
-} from '../../src/utils/fonntePacing';
+} from '../../src/utils/fonntePacing.ts';
 import {
   BACKUP_2_FONNTE_ENV_KEYS,
   BACKUP_3_FONNTE_ENV_KEYS,
   PRIMARY_FONNTE_ENV_KEYS,
   readServerFonnteEnvToken,
-} from '../../src/utils/fonnteAutoConnect';
+  type ServerEnvReader,
+} from '../../src/utils/fonnteAutoConnect.ts';
+import {
+  clearFonnteVault,
+  loadFonnteVaultState,
+  resetFonnteVaultCache,
+  saveFonnteVaultCustomToken,
+  saveFonnteVaultEnvSlot,
+  type FonnteVaultState,
+} from '../../src/utils/fonnteVault.ts';
 
 // Hardcoded official Fonnte API endpoints (never user-supplied)
 const FONNTE_SEND_URL = 'https://api.fonnte.com/send';
@@ -172,11 +181,15 @@ function jsonResponse(body: unknown, status = 200, extraHeaders?: Record<string,
   });
 }
 
-function getEnvSlotValue(slot: 'primary' | 'backup_2' | 'backup_3'): string {
-  const reader = {
+function getServerEnvReader(): ServerEnvReader {
+  return {
     processEnv: process.env,
     netlifyEnvGet: getNetlifyEnvGetter(),
   };
+}
+
+function getEnvSlotValue(slot: 'primary' | 'backup_2' | 'backup_3'): string {
+  const reader = getServerEnvReader();
   if (slot === 'backup_2') {
     return readServerFonnteEnvToken(BACKUP_2_FONNTE_ENV_KEYS, reader);
   }
@@ -206,10 +219,29 @@ function getAvailableEnvSlots(): FonnteEnvSlotInfo[] {
   });
 }
 
-function getActiveToken(cookieOverride?: StoredTokenOverride | null): string {
+function getPreferredEnvSlot(vaultState?: FonnteVaultState | null): 'primary' | 'backup_2' | 'backup_3' {
+  if (
+    vaultState?.mode === 'env_slot' &&
+    (vaultState.activeSlot === 'primary' ||
+      vaultState.activeSlot === 'backup_2' ||
+      vaultState.activeSlot === 'backup_3')
+  ) {
+    return vaultState.activeSlot;
+  }
+  return activeEnvSlot;
+}
+
+function getActiveToken(
+  vaultState?: FonnteVaultState | null,
+  cookieOverride?: StoredTokenOverride | null
+): string {
+  if (vaultState?.mode === 'custom_encrypted' && vaultState.token) {
+    return vaultState.token;
+  }
   if (cookieOverride?.token) return cookieOverride.token;
   if (runtimeTokenOverride) return runtimeTokenOverride;
-  const selected = getEnvSlotValue(activeEnvSlot);
+  const preferredSlot = getPreferredEnvSlot(vaultState);
+  const selected = getEnvSlotValue(preferredSlot);
   if (selected) return selected;
   for (const fallback of ['primary', 'backup_2', 'backup_3'] as const) {
     const val = getEnvSlotValue(fallback);
@@ -218,12 +250,29 @@ function getActiveToken(cookieOverride?: StoredTokenOverride | null): string {
   return '';
 }
 
-function getTokenMeta(cookieOverride?: StoredTokenOverride | null): FonnteTokenMeta {
+function getTokenMeta(
+  vaultState?: FonnteVaultState | null,
+  cookieOverride?: StoredTokenOverride | null
+): FonnteTokenMeta {
   const availableEnvSlots = getAvailableEnvSlots();
+
+  if (vaultState?.mode === 'custom_encrypted' && vaultState.token) {
+    return {
+      configured: true,
+      activeSlot: 'custom',
+      activeLabel: vaultState.label || 'Nomor WA Kustom (Aktif)',
+      maskedToken: maskFonnteToken(vaultState.token),
+      hasRuntimeOverride: true,
+      persistedAcrossDevices: true,
+      storageSource: 'cloud_vault',
+      availableEnvSlots,
+    };
+  }
+
   const effectiveOverride = cookieOverride?.token
-    ? cookieOverride
+    ? { ...cookieOverride, source: 'session_cookie' as const }
     : runtimeTokenOverride
-      ? { token: runtimeTokenOverride, label: runtimeTokenLabel }
+      ? { token: runtimeTokenOverride, label: runtimeTokenLabel, source: 'memory' as const }
       : null;
 
   if (effectiveOverride) {
@@ -233,12 +282,15 @@ function getTokenMeta(cookieOverride?: StoredTokenOverride | null): FonnteTokenM
       activeLabel: effectiveOverride.label,
       maskedToken: maskFonnteToken(effectiveOverride.token),
       hasRuntimeOverride: true,
+      persistedAcrossDevices: false,
+      storageSource: effectiveOverride.source,
       availableEnvSlots,
     };
   }
 
+  const preferredSlot = getPreferredEnvSlot(vaultState);
   const activeEnv =
-    availableEnvSlots.find((s) => s.slot === activeEnvSlot && s.configured) ||
+    availableEnvSlots.find((s) => s.slot === preferredSlot && s.configured) ||
     availableEnvSlots.find((s) => s.configured);
 
   if (activeEnv) {
@@ -248,6 +300,8 @@ function getTokenMeta(cookieOverride?: StoredTokenOverride | null): FonnteTokenM
       activeLabel: activeEnv.label,
       maskedToken: activeEnv.maskedToken,
       hasRuntimeOverride: false,
+      persistedAcrossDevices: true,
+      storageSource: 'env',
       availableEnvSlots,
     };
   }
@@ -258,11 +312,16 @@ function getTokenMeta(cookieOverride?: StoredTokenOverride | null): FonnteTokenM
     activeLabel: 'Belum Dikonfigurasi',
     maskedToken: '',
     hasRuntimeOverride: false,
+    persistedAcrossDevices: false,
+    storageSource: 'none',
     availableEnvSlots,
   };
 }
 
-function getQueueSnapshot(cookieOverride?: StoredTokenOverride | null): FonnteQueueSnapshot {
+function getQueueSnapshot(
+  vaultState?: FonnteVaultState | null,
+  cookieOverride?: StoredTokenOverride | null
+): FonnteQueueSnapshot {
   let pending = 0;
   let sending = 0;
   let sent = 0;
@@ -276,7 +335,7 @@ function getQueueSnapshot(cookieOverride?: StoredTokenOverride | null): FonnteQu
   return {
     running: false,
     paused: false,
-    tokenConfigured: getActiveToken(cookieOverride).length > 0,
+    tokenConfigured: getActiveToken(vaultState, cookieOverride).length > 0,
     nextSendAt: null,
     sentInCurrentBatch: 0,
     counts: {
@@ -453,6 +512,7 @@ export function resetServerlessStateForTest(): void {
   dedupeRegistry.clear();
   deviceStatusCache.clear();
   lastPacing = { ...DEFAULT_FONNTE_PACING };
+  resetFonnteVaultCache();
 }
 
 export async function handleFonnteServerlessRequest(request: Request): Promise<Response> {
@@ -468,15 +528,17 @@ export async function handleFonnteServerlessRequest(request: Request): Promise<R
   }
 
   const cookieOverride = readTokenOverrideFromRequest(request);
+  const envReader = getServerEnvReader();
 
   // GET /api/fonnte/status
   if (method === 'GET' && (subpath === '/status' || subpath === '/')) {
     try {
-      const token = getActiveToken(cookieOverride);
-      const configured = token.length > 0;
-      const primaryConfigured = getEnvSlotValue('primary').length > 0;
       const shouldCheckDevice = url.searchParams.get('checkDevice') === '1';
       const forceCheck = url.searchParams.get('force') === '1';
+      const vaultState = await loadFonnteVaultState({ force: forceCheck, reader: envReader });
+      const token = getActiveToken(vaultState, cookieOverride);
+      const configured = token.length > 0;
+      const primaryConfigured = getEnvSlotValue('primary').length > 0;
       let deviceStatus = undefined;
 
       if (configured && shouldCheckDevice) {
@@ -488,9 +550,9 @@ export async function handleFonnteServerlessRequest(request: Request): Promise<R
         primaryConfigured,
         autoConnected: Boolean(configured && (!deviceStatus || deviceStatus.connected)),
         serverMode: 'serverless',
-        tokenMeta: getTokenMeta(cookieOverride),
+        tokenMeta: getTokenMeta(vaultState, cookieOverride),
         deviceStatus,
-        queue: getQueueSnapshot(cookieOverride),
+        queue: getQueueSnapshot(vaultState, cookieOverride),
       });
     } catch (err) {
       return jsonResponse(
@@ -526,27 +588,42 @@ export async function handleFonnteServerlessRequest(request: Request): Promise<R
         }
         runtimeTokenOverride = null;
         activeEnvSlot = body.slot;
-        const deviceStatus = await checkFonnteDeviceStatus(getActiveToken(null), { force: true });
-        const configured = getActiveToken(null).length > 0;
+        const slotInfo = getAvailableEnvSlots().find((s) => s.slot === body.slot);
+        await saveFonnteVaultEnvSlot({
+          slot: body.slot,
+          maskedToken: maskFonnteToken(val),
+          label: slotInfo?.label || 'Token Utama Server',
+        });
+        const nextVaultState: FonnteVaultState = {
+          mode: 'env_slot',
+          activeSlot: body.slot,
+          token: null,
+          label: slotInfo?.label || 'Token Utama Server',
+          maskedToken: maskFonnteToken(val),
+        };
+        const deviceStatus = await checkFonnteDeviceStatus(getActiveToken(nextVaultState, null), {
+          force: true,
+        });
+        const configured = getActiveToken(nextVaultState, null).length > 0;
         return jsonResponse(
           {
             configured,
             primaryConfigured: getEnvSlotValue('primary').length > 0,
             autoConnected: Boolean(configured && deviceStatus.connected),
             serverMode: 'serverless',
-            tokenMeta: getTokenMeta(null),
+            tokenMeta: getTokenMeta(nextVaultState, null),
             deviceStatus,
-            queue: getQueueSnapshot(null),
+            queue: getQueueSnapshot(nextVaultState, null),
             message: deviceStatus.device
-              ? `Nomor pengirim berhasil dialihkan ke perangkat ${deviceStatus.device}.`
-              : 'Slot Token Fonnte berhasil diganti.',
+              ? `Nomor pengirim berhasil dialihkan ke perangkat ${deviceStatus.device} untuk semua perangkat.`
+              : 'Slot Token Fonnte berhasil diganti untuk semua perangkat.',
           },
           200,
           { 'Set-Cookie': buildRuntimeTokenSetCookieHeader(request, null) }
         );
       }
 
-      // Mode 2: Update active Fonnte token (stored in warm memory + AES-256-GCM encrypted HttpOnly cookie for cold-start continuity)
+      // Mode 2: Update active Fonnte token (persisted server-side via AES-256-GCM encrypted cloud vault for all devices + HttpOnly cookie fallback)
       const validation = validateFonnteTokenInput(body.token);
       if (!validation.valid) {
         return jsonResponse({ error: validation.error || 'Format Token Fonnte tidak valid.' }, 400);
@@ -579,18 +656,38 @@ export async function handleFonnteServerlessRequest(request: Request): Promise<R
       runtimeTokenOverride = nextOverride.token;
       runtimeTokenLabel = nextOverride.label;
 
+      const vaultSave = await saveFonnteVaultCustomToken({
+        token: nextOverride.token,
+        label: nextOverride.label,
+        reader: envReader,
+      });
+
+      const nextVaultState: FonnteVaultState | null = vaultSave.persistedAcrossDevices
+        ? {
+            mode: 'custom_encrypted',
+            activeSlot: 'custom',
+            token: nextOverride.token,
+            label: nextOverride.label,
+            maskedToken: maskFonnteToken(nextOverride.token),
+          }
+        : null;
+
       return jsonResponse(
         {
           configured: true,
           primaryConfigured: getEnvSlotValue('primary').length > 0,
           autoConnected: Boolean(deviceStatus.connected),
           serverMode: 'serverless',
-          tokenMeta: getTokenMeta(nextOverride),
+          tokenMeta: getTokenMeta(nextVaultState, nextOverride),
           deviceStatus,
-          queue: getQueueSnapshot(nextOverride),
-          message: deviceStatus.device
-            ? `Token Fonnte diperbarui. Nomor WhatsApp pengirim aktif: ${deviceStatus.device}${deviceStatus.name ? ` (${deviceStatus.name})` : ''}.`
-            : 'Token Fonnte berhasil diperbarui pada sesi server aktif.',
+          queue: getQueueSnapshot(nextVaultState, nextOverride),
+          message: vaultSave.persistedAcrossDevices
+            ? deviceStatus.device
+              ? `Token Fonnte tersimpan otomatis untuk semua perangkat. Nomor WhatsApp aktif: ${deviceStatus.device}${deviceStatus.name ? ` (${deviceStatus.name})` : ''}.`
+              : 'Token Fonnte tersimpan otomatis untuk semua perangkat.'
+            : deviceStatus.device
+              ? `Token Fonnte diperbarui. Nomor WhatsApp pengirim aktif: ${deviceStatus.device}${deviceStatus.name ? ` (${deviceStatus.name})` : ''}.`
+              : 'Token Fonnte berhasil diperbarui pada sesi server aktif.',
         },
         200,
         { 'Set-Cookie': buildRuntimeTokenSetCookieHeader(request, nextOverride) }
@@ -612,9 +709,10 @@ export async function handleFonnteServerlessRequest(request: Request): Promise<R
       );
     }
     try {
+      await clearFonnteVault();
       runtimeTokenOverride = null;
       activeEnvSlot = 'primary';
-      const token = getActiveToken(null);
+      const token = getActiveToken(null, null);
       const configured = token.length > 0;
       const deviceStatus = configured
         ? await checkFonnteDeviceStatus(token, { force: true })
@@ -625,12 +723,12 @@ export async function handleFonnteServerlessRequest(request: Request): Promise<R
           primaryConfigured: getEnvSlotValue('primary').length > 0,
           autoConnected: Boolean(configured && (!deviceStatus || deviceStatus.connected)),
           serverMode: 'serverless',
-          tokenMeta: getTokenMeta(null),
+          tokenMeta: getTokenMeta(null, null),
           deviceStatus,
-          queue: getQueueSnapshot(null),
+          queue: getQueueSnapshot(null, null),
           message: configured
-            ? 'Berhasil kembali menggunakan Token Utama Server (FONNTE_TOKEN).'
-            : 'Token sementara dihapus. Saat ini belum ada FONNTE_TOKEN pada Environment Variables server.',
+            ? 'Berhasil kembali menggunakan Token Utama Server (FONNTE_TOKEN) pada seluruh perangkat.'
+            : 'Token tersimpan dihapus. Saat ini belum ada FONNTE_TOKEN pada Environment Variables server.',
         },
         200,
         { 'Set-Cookie': buildRuntimeTokenSetCookieHeader(request, null) }
@@ -643,9 +741,14 @@ export async function handleFonnteServerlessRequest(request: Request): Promise<R
     }
   }
 
+  const vaultState = await loadFonnteVaultState({ reader: envReader });
+
   // GET /api/fonnte/queue
   if (method === 'GET' && subpath === '/queue') {
-    return jsonResponse({ serverMode: 'serverless', queue: getQueueSnapshot(cookieOverride) });
+    return jsonResponse({
+      serverMode: 'serverless',
+      queue: getQueueSnapshot(vaultState, cookieOverride),
+    });
   }
 
   // POST /api/fonnte/enqueue
@@ -696,7 +799,7 @@ export async function handleFonnteServerlessRequest(request: Request): Promise<R
     }
 
     lastPacing = clampFonntePacing(body.pacing ?? lastPacing);
-    const token = getActiveToken(cookieOverride);
+    const token = getActiveToken(vaultState, cookieOverride);
 
     let enqueued = 0;
     let skippedDuplicates = 0;
@@ -746,7 +849,7 @@ export async function handleFonnteServerlessRequest(request: Request): Promise<R
 
       if (!token) {
         job.state = 'failed';
-        job.error = 'FONNTE_TOKEN belum dikonfigurasi pada Environment Variables Netlify.';
+        job.error = 'Token Fonnte belum aktif. Simpan Token Fonnte di Pengaturan atau FONNTE_TOKEN server.';
       } else {
         try {
           const result = await sendSingleFonnteRequest(token, target, message, {
@@ -780,7 +883,7 @@ export async function handleFonnteServerlessRequest(request: Request): Promise<R
       skippedDuplicates,
       skippedInvalid,
       serverMode: 'serverless',
-      queue: getQueueSnapshot(cookieOverride),
+      queue: getQueueSnapshot(vaultState, cookieOverride),
     });
   }
 
@@ -799,7 +902,10 @@ export async function handleFonnteServerlessRequest(request: Request): Promise<R
       recentJobs = [];
       dedupeRegistry.clear();
     }
-    return jsonResponse({ serverMode: 'serverless', queue: getQueueSnapshot(cookieOverride) });
+    return jsonResponse({
+      serverMode: 'serverless',
+      queue: getQueueSnapshot(vaultState, cookieOverride),
+    });
   }
 
   // POST /api/fonnte/test (Staff only)
@@ -811,12 +917,12 @@ export async function handleFonnteServerlessRequest(request: Request): Promise<R
       );
     }
 
-    const token = getActiveToken(cookieOverride);
+    const token = getActiveToken(vaultState, cookieOverride);
     if (!token) {
       return jsonResponse(
         {
           error:
-            'FONNTE_TOKEN belum dikonfigurasi di server (Netlify Environment Variables / Secrets).',
+            'Token Fonnte belum dikonfigurasi di server. Simpan Token Fonnte di Pengaturan atau atur FONNTE_TOKEN pada Environment Variables.',
         },
         503
       );

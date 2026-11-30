@@ -678,12 +678,11 @@ export function FonnteSettingsPanel({
               </button>
             </div>
             <p className="text-indigo-900/90 leading-relaxed">
-              Demi keamanan, token API Fonnte <strong>tidak disimpan di browser</strong>. Simpan token perangkat Anda dari dashboard{' '}
-              <span className="font-mono font-semibold">md.fonnte.com</span> sebagai Environment Variable server dengan nama{' '}
+              Demi keamanan, token API Fonnte <strong>tidak pernah disimpan mentah di browser</strong>. Anda cukup menyimpan token sekali pada bilah <strong>Token Fonnte &amp; Nomor WhatsApp Pengirim</strong> di bawah — server akan mengenkripsinya dan menyematkannya otomatis untuk seluruh perangkat lain (HP, tablet, laptop, maupun tautan Netlify) tanpa perlu simpan ulang. Anda juga tetap dapat mengisi{' '}
               <code className="px-1.5 py-0.5 rounded bg-white border border-indigo-200 font-mono font-bold text-indigo-900">
                 FONNTE_TOKEN
               </code>{' '}
-              (pada <strong>Settings → Secrets</strong> atau pada <strong>Netlify → Site configuration → Environment variables</strong> lalu redeploy). Semua pengiriman dijalankan melalui proxy backend/Netlify Function agar token tetap rahasia.
+              di Environment Variables server sebagai token bawaan utama.
             </p>
           </div>
         )}
@@ -758,6 +757,14 @@ export function FonnteSettingsPanel({
                 <span className="px-2 py-0.5 rounded-lg bg-white border border-slate-200 font-mono text-slate-700">
                   {tokenMeta.maskedToken}
                 </span>
+                {tokenMeta.persistedAcrossDevices && (
+                  <span
+                    data-testid="fonnte-cross-device-badge"
+                    className="px-2 py-0.5 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-700 font-semibold"
+                  >
+                    Tersimpan Otomatis Lintas Perangkat
+                  </span>
+                )}
                 {statusData?.deviceStatus?.device && (
                   <span className="px-2 py-0.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 font-mono font-semibold">
                     WA: {statusData.deviceStatus.device}
@@ -774,7 +781,7 @@ export function FonnteSettingsPanel({
             >
               <div className="flex items-start justify-between gap-2">
                 <p className="font-semibold text-indigo-900">
-                  Cara Mengganti Nomor WhatsApp Pengirim dengan Aman
+                  Cara Menyimpan &amp; Mengganti Nomor WhatsApp Pengirim Lintas Perangkat
                 </p>
                 <button
                   type="button"
@@ -787,13 +794,13 @@ export function FonnteSettingsPanel({
               </div>
               <ul className="list-disc pl-4 space-y-1 text-indigo-900/90 leading-relaxed">
                 <li>
-                  Buka dashboard <span className="font-mono font-semibold">md.fonnte.com</span> → pilih perangkat WhatsApp nomor baru yang sudah terhubung (scan QR) → salin <strong>Token Perangkat</strong>.
+                  Buka dashboard <span className="font-mono font-semibold">md.fonnte.com</span> → pilih perangkat WhatsApp yang sudah terhubung (scan QR) → salin <strong>Token Perangkat</strong>.
                 </li>
                 <li>
-                  Tempel token di bilah ini lalu klik <strong>Simpan &amp; Ganti Nomor WA</strong>. Sistem akan memverifikasi token langsung ke server Fonnte sebelum mengaktifkannya. Jika token tidak valid, nomor aktif sebelumnya tetap dipertahankan.
+                  Tempel token di bilah ini lalu klik <strong>Simpan &amp; Ganti Nomor WA</strong>. Server memverifikasi token langsung ke Fonnte, mengenkripsinya secara aman, dan menyimpannya otomatis sehingga <strong>perangkat lain langsung terhubung tanpa perlu menyimpan ulang</strong>.
                 </li>
                 <li>
-                  Token tidak disimpan di browser. Untuk penyimpanan permanen saat server dimulai ulang atau pada hosting Netlify, simpan juga pada Environment Variable <code className="font-mono font-semibold">FONNTE_TOKEN</code> (atau slot cadangan <code className="font-mono font-semibold">FONNTE_TOKEN_2</code> / <code className="font-mono font-semibold">FONNTE_TOKEN_3</code>).
+                  Token asli tidak pernah disimpan di browser maupun dikirim kembali ke perangkat klien. Environment Variable <code className="font-mono font-semibold">FONNTE_TOKEN</code> (serta <code className="font-mono font-semibold">FONNTE_TOKEN_2</code> / <code className="font-mono font-semibold">FONNTE_TOKEN_3</code>) tetap didukung sebagai cadangan bawaan server.
                 </li>
               </ul>
             </div>

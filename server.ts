@@ -29,6 +29,12 @@ import {
   readServerFonnteEnvToken,
 } from './src/utils/fonnteAutoConnect.ts';
 import {
+  clearFonnteVault,
+  loadFonnteVaultState,
+  saveFonnteVaultCustomToken,
+  saveFonnteVaultEnvSlot,
+} from './src/utils/fonnteVault.ts';
+import {
   MAX_TTS_TEXT_LENGTH,
   buildGoogleTtsUrl,
   concatMp3Buffers,
@@ -89,6 +95,43 @@ class FonnteStaggeredQueueEngine {
   private activeEnvSlot: 'primary' | 'backup_2' | 'backup_3' = 'primary';
   private runtimeTokenOverride: string | null = null;
   private runtimeTokenLabel = 'Nomor WA Kustom (Aktif)';
+  private runtimeTokenPersisted = false;
+
+  async hydrateFromVault(force = false): Promise<void> {
+    const vault = await loadFonnteVaultState({
+      force,
+      reader: { processEnv: process.env },
+    });
+    if (!vault) {
+      if (this.runtimeTokenPersisted) {
+        this.runtimeTokenOverride = null;
+        this.runtimeTokenPersisted = false;
+        this.activeEnvSlot = 'primary';
+      }
+      return;
+    }
+    if (vault.mode === 'custom_encrypted' && vault.token) {
+      this.runtimeTokenOverride = vault.token;
+      this.runtimeTokenLabel = vault.label || 'Nomor WA Kustom (Aktif)';
+      this.runtimeTokenPersisted = true;
+      if (this.paused && this.autoPausedForMissingToken) {
+        this.resume();
+      }
+      return;
+    }
+    if (
+      vault.mode === 'env_slot' &&
+      (vault.activeSlot === 'primary' ||
+        vault.activeSlot === 'backup_2' ||
+        vault.activeSlot === 'backup_3')
+    ) {
+      if (this.getEnvSlotValue(vault.activeSlot)) {
+        this.runtimeTokenOverride = null;
+        this.runtimeTokenPersisted = false;
+        this.activeEnvSlot = vault.activeSlot;
+      }
+    }
+  }
 
   private getEnvSlotValue(slot: 'primary' | 'backup_2' | 'backup_3'): string {
     const reader = { processEnv: process.env };
@@ -145,6 +188,8 @@ class FonnteStaggeredQueueEngine {
         activeLabel: this.runtimeTokenLabel,
         maskedToken: maskFonnteToken(this.runtimeTokenOverride),
         hasRuntimeOverride: true,
+        persistedAcrossDevices: this.runtimeTokenPersisted,
+        storageSource: this.runtimeTokenPersisted ? 'cloud_vault' : 'memory',
         availableEnvSlots,
       };
     }
@@ -160,6 +205,8 @@ class FonnteStaggeredQueueEngine {
         activeLabel: activeEnv.label,
         maskedToken: activeEnv.maskedToken,
         hasRuntimeOverride: false,
+        persistedAcrossDevices: true,
+        storageSource: 'env',
         availableEnvSlots,
       };
     }
@@ -170,13 +217,16 @@ class FonnteStaggeredQueueEngine {
       activeLabel: 'Belum Dikonfigurasi',
       maskedToken: '',
       hasRuntimeOverride: false,
+      persistedAcrossDevices: false,
+      storageSource: 'none',
       availableEnvSlots,
     };
   }
 
-  setRuntimeToken(token: string, label?: string): void {
+  setRuntimeToken(token: string, label?: string, persistedAcrossDevices = false): void {
     this.runtimeTokenOverride = token;
     this.runtimeTokenLabel = (label || '').trim().slice(0, 60) || 'Nomor WA Kustom (Aktif)';
+    this.runtimeTokenPersisted = persistedAcrossDevices;
     if (this.paused && this.autoPausedForMissingToken) {
       this.resume();
     }
@@ -186,6 +236,7 @@ class FonnteStaggeredQueueEngine {
     const val = this.getEnvSlotValue(slot);
     if (!val) return false;
     this.runtimeTokenOverride = null;
+    this.runtimeTokenPersisted = false;
     this.activeEnvSlot = slot;
     if (this.paused && this.autoPausedForMissingToken) {
       this.resume();
@@ -195,6 +246,7 @@ class FonnteStaggeredQueueEngine {
 
   clearRuntimeToken(): void {
     this.runtimeTokenOverride = null;
+    this.runtimeTokenPersisted = false;
     this.activeEnvSlot = 'primary';
   }
 
@@ -657,12 +709,16 @@ async function startServer() {
   // Fonnte WhatsApp Anti-Ban Proxy & Staggered Queue API
   // =========================================================================
 
+  // Warm-hydrate encrypted cloud vault on server startup (non-blocking)
+  void fonnteQueue.hydrateFromVault(true);
+
   app.get('/api/fonnte/status', requireAppClientHeaders, async (req, res) => {
     try {
-      const configured = fonnteQueue.isConfigured();
-      const primaryConfigured = fonnteQueue.isPrimaryConfigured();
       const shouldCheckDevice = req.query.checkDevice === '1';
       const forceCheck = req.query.force === '1';
+      await fonnteQueue.hydrateFromVault(forceCheck);
+      const configured = fonnteQueue.isConfigured();
+      const primaryConfigured = fonnteQueue.isPrimaryConfigured();
       let deviceStatus = undefined;
 
       if (configured && shouldCheckDevice) {
@@ -702,6 +758,12 @@ async function startServer() {
           });
           return;
         }
+        const slotInfo = fonnteQueue.getAvailableEnvSlots().find((s) => s.slot === body.slot);
+        await saveFonnteVaultEnvSlot({
+          slot: body.slot,
+          maskedToken: slotInfo?.maskedToken || '',
+          label: slotInfo?.label || 'Token Utama Server',
+        });
         const deviceStatus = await checkFonnteDeviceStatus(fonnteQueue.getToken(), { force: true });
         const configured = fonnteQueue.isConfigured();
         res.json({
@@ -713,13 +775,13 @@ async function startServer() {
           deviceStatus,
           queue: fonnteQueue.getSnapshot(),
           message: deviceStatus.device
-            ? `Nomor pengirim berhasil dialihkan ke perangkat ${deviceStatus.device}.`
-            : 'Slot Token Fonnte berhasil diganti.',
+            ? `Nomor pengirim berhasil dialihkan ke perangkat ${deviceStatus.device} untuk semua perangkat.`
+            : 'Slot Token Fonnte berhasil diganti untuk semua perangkat.',
         });
         return;
       }
 
-      // Mode 2: Update active Fonnte token in server memory (never written to disk or browser)
+      // Mode 2: Update active Fonnte token (encrypted server-side with AES-256-GCM in cloud vault for all devices)
       const validation = validateFonnteTokenInput(body?.token);
       if (!validation.valid) {
         res.status(400).json({ error: validation.error || 'Format Token Fonnte tidak valid.' });
@@ -745,7 +807,17 @@ async function startServer() {
         return;
       }
 
-      fonnteQueue.setRuntimeToken(validation.sanitized, label);
+      const vaultSave = await saveFonnteVaultCustomToken({
+        token: validation.sanitized,
+        label,
+        reader: { processEnv: process.env },
+      });
+
+      fonnteQueue.setRuntimeToken(
+        validation.sanitized,
+        label,
+        vaultSave.persistedAcrossDevices
+      );
 
       res.json({
         configured: true,
@@ -755,9 +827,13 @@ async function startServer() {
         tokenMeta: fonnteQueue.getTokenMeta(),
         deviceStatus,
         queue: fonnteQueue.getSnapshot(),
-        message: deviceStatus.device
-          ? `Token Fonnte diperbarui. Nomor WhatsApp pengirim aktif: ${deviceStatus.device}${deviceStatus.name ? ` (${deviceStatus.name})` : ''}.`
-          : 'Token Fonnte berhasil diperbarui di server.',
+        message: vaultSave.persistedAcrossDevices
+          ? deviceStatus.device
+            ? `Token Fonnte tersimpan otomatis untuk semua perangkat. Nomor WhatsApp aktif: ${deviceStatus.device}${deviceStatus.name ? ` (${deviceStatus.name})` : ''}.`
+            : 'Token Fonnte tersimpan otomatis untuk semua perangkat.'
+          : deviceStatus.device
+            ? `Token Fonnte diperbarui. Nomor WhatsApp pengirim aktif: ${deviceStatus.device}${deviceStatus.name ? ` (${deviceStatus.name})` : ''}.`
+            : 'Token Fonnte berhasil diperbarui di server.',
       });
     } catch (err) {
       res.status(500).json({
@@ -768,6 +844,7 @@ async function startServer() {
 
   app.delete('/api/fonnte/token', requireAppClientHeaders, requireMasterAdminRole, async (_req, res) => {
     try {
+      await clearFonnteVault();
       fonnteQueue.clearRuntimeToken();
       const configured = fonnteQueue.isConfigured();
       const deviceStatus = configured
@@ -782,8 +859,8 @@ async function startServer() {
         deviceStatus,
         queue: fonnteQueue.getSnapshot(),
         message: configured
-          ? 'Berhasil kembali menggunakan Token Utama Server (FONNTE_TOKEN).'
-          : 'Token sementara dihapus. Saat ini belum ada FONNTE_TOKEN di Secrets server.',
+          ? 'Berhasil kembali menggunakan Token Utama Server (FONNTE_TOKEN) pada seluruh perangkat.'
+          : 'Token tersimpan dihapus. Saat ini belum ada FONNTE_TOKEN di Secrets server.',
       });
     } catch (err) {
       res.status(500).json({
@@ -792,11 +869,13 @@ async function startServer() {
     }
   });
 
-  app.get('/api/fonnte/queue', requireAppClientHeaders, (_req, res) => {
+  app.get('/api/fonnte/queue', requireAppClientHeaders, async (_req, res) => {
+    await fonnteQueue.hydrateFromVault(false);
     res.json({ queue: fonnteQueue.getSnapshot() });
   });
 
-  app.post('/api/fonnte/enqueue', requireAppClientHeaders, (req, res) => {
+  app.post('/api/fonnte/enqueue', requireAppClientHeaders, async (req, res) => {
+    await fonnteQueue.hydrateFromVault(false);
     const role = String(req.headers['x-app-role'] || '').trim();
     const body = req.body as {
       items?: unknown;
@@ -865,11 +944,12 @@ async function startServer() {
   });
 
   app.post('/api/fonnte/test', requireAppClientHeaders, requireStaffRole, async (req, res) => {
+    await fonnteQueue.hydrateFromVault(false);
     const token = fonnteQueue.getToken();
     if (!token) {
       res.status(503).json({
         error:
-          'FONNTE_TOKEN belum dikonfigurasi di server (Secrets / Environment Variables).',
+          'Token Fonnte belum dikonfigurasi di server. Simpan Token Fonnte di Pengaturan atau atur FONNTE_TOKEN di Secrets.',
       });
       return;
     }
