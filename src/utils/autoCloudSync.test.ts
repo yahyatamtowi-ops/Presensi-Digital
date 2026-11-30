@@ -5,6 +5,7 @@ import {
   resolveActiveCloudWorkspaceId,
   resolveEffectiveGasScriptUrl,
   shouldApplyCloudCollectionSnapshot,
+  shouldApplyGasCollectionUpdate,
   shouldBridgeGasDataToFirestore,
 } from './autoCloudSync';
 import { DEFAULT_GAS_WEBAPP_URL } from './startupSyncPrompt';
@@ -27,7 +28,7 @@ describe('autoCloudSync coordinator', () => {
     );
   });
 
-  it('bridges Google Sheets data to Firestore once when Firestore is empty and avoids repeat loops', () => {
+  it('bridges Google Sheets data to Firestore once when Firestore is server-hydrated and empty, and prevents fresh-device write races', () => {
     const gasResult = {
       ok: true,
       hasRemoteData: true,
@@ -38,10 +39,24 @@ describe('autoCloudSync coordinator', () => {
       subjectRecordsCount: 0,
     };
 
-    // Initial bridge when Firestore has 0 students
+    // CRITICAL: Must NOT bridge before Firestore finishes initial server hydration on a fresh Netlify device
     assert.equal(
       shouldBridgeGasDataToFirestore({
         cloudConnected: true,
+        cloudServerHydrated: false,
+        alreadyBridged: false,
+        forcePullRemote: false,
+        gasResult,
+        cloudCountsBeforeGas: { students: 0, records: 0, schedules: 0, accounts: 0 },
+      }),
+      false
+    );
+
+    // Initial bridge when Firestore server confirms 0 students
+    assert.equal(
+      shouldBridgeGasDataToFirestore({
+        cloudConnected: true,
+        cloudServerHydrated: true,
         alreadyBridged: false,
         forcePullRemote: false,
         gasResult,
@@ -54,6 +69,7 @@ describe('autoCloudSync coordinator', () => {
     assert.equal(
       shouldBridgeGasDataToFirestore({
         cloudConnected: true,
+        cloudServerHydrated: true,
         alreadyBridged: true,
         forcePullRemote: false,
         gasResult,
@@ -66,6 +82,7 @@ describe('autoCloudSync coordinator', () => {
     assert.equal(
       shouldBridgeGasDataToFirestore({
         cloudConnected: true,
+        cloudServerHydrated: true,
         alreadyBridged: false,
         forcePullRemote: false,
         gasResult,
@@ -78,6 +95,7 @@ describe('autoCloudSync coordinator', () => {
     assert.equal(
       shouldBridgeGasDataToFirestore({
         cloudConnected: true,
+        cloudServerHydrated: false,
         alreadyBridged: true,
         forcePullRemote: true,
         gasResult,
@@ -90,10 +108,68 @@ describe('autoCloudSync coordinator', () => {
     assert.equal(
       shouldBridgeGasDataToFirestore({
         cloudConnected: false,
+        cloudServerHydrated: true,
         alreadyBridged: false,
         forcePullRemote: true,
         gasResult,
         cloudCountsBeforeGas: { students: 0, records: 0, schedules: 0, accounts: 0 },
+      }),
+      false
+    );
+  });
+
+  it('prevents background 10s Google Sheets polls from overwriting live cross-device Firestore data', () => {
+    // Firestore has live server data -> ignore background GAS poll so Device A's latest updates stay intact
+    assert.equal(
+      shouldApplyGasCollectionUpdate({
+        forcePullRemote: false,
+        cloudServerHydrated: true,
+        cloudItemCount: 498,
+        gasItemCount: 490,
+      }),
+      false
+    );
+
+    // Explicit manual forcePullRemote -> allow GAS update
+    assert.equal(
+      shouldApplyGasCollectionUpdate({
+        forcePullRemote: true,
+        cloudServerHydrated: true,
+        cloudItemCount: 498,
+        gasItemCount: 490,
+      }),
+      true
+    );
+
+    // Firestore not hydrated yet -> allow GAS fallback
+    assert.equal(
+      shouldApplyGasCollectionUpdate({
+        forcePullRemote: false,
+        cloudServerHydrated: false,
+        cloudItemCount: 0,
+        gasItemCount: 490,
+      }),
+      true
+    );
+
+    // Firestore hydrated but genuinely empty -> allow GAS fallback
+    assert.equal(
+      shouldApplyGasCollectionUpdate({
+        forcePullRemote: false,
+        cloudServerHydrated: true,
+        cloudItemCount: 0,
+        gasItemCount: 12,
+      }),
+      true
+    );
+
+    // Empty GAS payload never overwrites anything
+    assert.equal(
+      shouldApplyGasCollectionUpdate({
+        forcePullRemote: true,
+        cloudServerHydrated: false,
+        cloudItemCount: 0,
+        gasItemCount: 0,
       }),
       false
     );

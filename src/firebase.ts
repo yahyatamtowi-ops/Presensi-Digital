@@ -1,16 +1,5 @@
 import { initializeApp } from 'firebase/app';
 import {
-  getAuth,
-  getRedirectResult,
-  GoogleAuthProvider,
-  signInWithPopup,
-  signInWithRedirect,
-  signOut,
-  type User,
-} from 'firebase/auth';
-import {
-  doc,
-  getDocFromServer,
   getFirestore,
   initializeFirestore,
   persistentLocalCache,
@@ -21,6 +10,12 @@ import firebaseConfig from '../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
 
+/**
+ * Initialize Firestore with offline persistence AND automatic long-polling
+ * detection so Netlify links work reliably across mobile cellular networks,
+ * school WiFi proxies, Safari, and in-app browsers (e.g. WhatsApp) without
+ * requiring Google Firebase Authentication.
+ */
 function createOfflineCapableFirestore(): Firestore {
   if (typeof window !== 'undefined') {
     try {
@@ -30,21 +25,29 @@ function createOfflineCapableFirestore(): Firestore {
           localCache: persistentLocalCache({
             tabManager: persistentMultipleTabManager(),
           }),
+          experimentalAutoDetectLongPolling: true,
         },
         firebaseConfig.firestoreDatabaseId
       );
     } catch {
-      // Fallback for private browsing or already-initialized HMR instance
+      // Fallback for private browsing / restricted IndexedDB or already-initialized instance
+      try {
+        return initializeFirestore(
+          app,
+          {
+            experimentalAutoDetectLongPolling: true,
+          },
+          firebaseConfig.firestoreDatabaseId
+        );
+      } catch {
+        // Already initialized
+      }
     }
   }
   return getFirestore(app, firebaseConfig.firestoreDatabaseId);
 }
 
 export const db = createOfflineCapableFirestore();
-export const auth = getAuth(app);
-
-export const googleProvider = new GoogleAuthProvider();
-googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export enum OperationType {
   CREATE = 'create',
@@ -82,18 +85,12 @@ export function buildFirestoreErrorInfo(
   return {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
-      providerInfo:
-        auth.currentUser?.providerData.map((provider) => ({
-          providerId: provider.providerId,
-          displayName: provider.displayName,
-          email: provider.email,
-          photoUrl: provider.photoURL,
-        })) || [],
+      userId: undefined,
+      email: null,
+      emailVerified: undefined,
+      isAnonymous: true,
+      tenantId: null,
+      providerInfo: [],
     },
     operationType,
     path,
@@ -108,65 +105,4 @@ export function handleFirestoreError(
   const errInfo = buildFirestoreErrorInfo(error, operationType, path);
   console.error('Firestore Error: ', JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
-}
-
-function isTopLevelStandaloneWindow(): boolean {
-  if (typeof window === 'undefined') return false;
-  try {
-    return window.self === window.top;
-  } catch {
-    return false;
-  }
-}
-
-export async function signInWithGoogle(loginHintEmail?: string): Promise<User> {
-  const hint = (loginHintEmail || '').trim();
-  const provider = hint
-    ? (() => {
-        const hintedProvider = new GoogleAuthProvider();
-        hintedProvider.setCustomParameters({
-          prompt: 'select_account',
-          login_hint: hint,
-        });
-        return hintedProvider;
-      })()
-    : googleProvider;
-
-  try {
-    const result = await signInWithPopup(auth, provider);
-    return result.user;
-  } catch (err) {
-    const code =
-      err && typeof err === 'object' && 'code' in err
-        ? String((err as { code?: unknown }).code || '')
-        : '';
-    // On standalone hosts like Netlify mobile browsers where popups are blocked, fall back smoothly to redirect flow
-    if (code === 'auth/popup-blocked' && isTopLevelStandaloneWindow()) {
-      await signInWithRedirect(auth, provider);
-      // Browser navigates away; return a never-resolving promise so caller does not flash an error during redirect
-      return new Promise<User>(() => {});
-    }
-    throw err;
-  }
-}
-
-export async function signOutFirebase(): Promise<void> {
-  await signOut(auth);
-}
-
-async function testConnection() {
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-    }
-  }
-}
-
-if (typeof window !== 'undefined') {
-  void getRedirectResult(auth).catch(() => {
-    // Ignore non-fatal redirect check errors (e.g. third-party storage partition or no active redirect)
-  });
-  void testConnection();
 }

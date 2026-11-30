@@ -11,7 +11,7 @@ export const AUTO_WORKSPACE_DISPLAY_NAME =
   'Sinkronisasi Otomatis Sekolah (Firebase Cloud)';
 
 export const AUTO_WORKSPACE_SUBTITLE =
-  'Terhubung otomatis tanpa login Google';
+  'Terhubung otomatis ke server sekolah tanpa login akun Google';
 
 /**
  * Resolves the active Firestore workspace document ID.
@@ -58,10 +58,12 @@ export interface CloudCountsSnapshot {
 /**
  * Decides whether remote data pulled from Google Sheets should be mirrored
  * automatically into Firestore to keep both cloud backends aligned without
- * triggering infinite write loops or exhausting Firestore free-tier quota.
+ * triggering infinite write loops, fresh-device race writes, or exhausting
+ * Firestore free-tier quota.
  */
 export function shouldBridgeGasDataToFirestore(params: {
   cloudConnected: boolean;
+  cloudServerHydrated?: boolean;
   alreadyBridged: boolean;
   forcePullRemote: boolean;
   gasResult: GasSyncSummary;
@@ -72,6 +74,12 @@ export function shouldBridgeGasDataToFirestore(params: {
 
   if (params.forcePullRemote) {
     return true;
+  }
+
+  // Never auto-bridge before Firestore has delivered its initial server snapshot;
+  // otherwise a fresh Netlify device races GAS vs Firestore and burns 500+ writes.
+  if (params.cloudServerHydrated === false) {
+    return false;
   }
 
   if (params.alreadyBridged) {
@@ -85,6 +93,31 @@ export function shouldBridgeGasDataToFirestore(params: {
     (cloudCountsBeforeGas.schedules === 0 && gasResult.schedulesCount > 0) ||
     (cloudCountsBeforeGas.accounts === 0 && gasResult.accountsCount > 0)
   );
+}
+
+/**
+ * Decides whether a background Google Sheets poll should apply its collection
+ * payload onto local state.
+ * When Firestore has already delivered live server data for that collection,
+ * Firestore remains the real-time cross-device source of truth so a slower
+ * 10-second GAS poll never overwrites fresher data from another device.
+ */
+export function shouldApplyGasCollectionUpdate(params: {
+  forcePullRemote: boolean;
+  cloudServerHydrated: boolean;
+  cloudItemCount: number;
+  gasItemCount: number;
+}): boolean {
+  if (params.gasItemCount <= 0) {
+    return false;
+  }
+  if (params.forcePullRemote) {
+    return true;
+  }
+  if (params.cloudServerHydrated && params.cloudItemCount > 0) {
+    return false;
+  }
+  return true;
 }
 
 /**

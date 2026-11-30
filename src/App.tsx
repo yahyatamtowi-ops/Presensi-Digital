@@ -1,26 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
-import firebaseConfig from '../firebase-applet-config.json';
-import { auth, signOutFirebase } from './firebase';
 import {
   AUTO_WORKSPACE_DISPLAY_NAME,
   AUTO_WORKSPACE_SUBTITLE,
   resolveActiveCloudWorkspaceId,
   resolveEffectiveGasScriptUrl,
   shouldApplyCloudCollectionSnapshot,
+  shouldApplyGasCollectionUpdate,
   shouldBridgeGasDataToFirestore,
 } from './utils/autoCloudSync';
-import {
-  parseFirebaseAuthError,
-  type FirebaseAuthErrorDetail,
-} from './utils/firebaseAuthErrors';
-import {
-  resolveInitialStartupSyncStep,
-  resolveNextStartupSyncStep,
-  type StartupSyncStep,
-} from './utils/startupSyncPrompt';
-import { FirebaseDomainHelpModal } from './components/FirebaseDomainHelpModal';
-import { StartupSyncModal } from './components/StartupSyncModal';
 import {
   buildFonnteDedupeKey,
   buildPendingFonnteRecipients,
@@ -58,6 +45,7 @@ import {
   deleteSubjectAssignmentFromCloud,
   deleteTeacherScheduleFromCloud,
   ensureSchoolWorkspaceExists,
+  pullSchoolWorkspaceFromServer,
   pushFullLocalStateToCloud,
   saveSchoolSettingsToCloud,
   subscribeToSchoolWorkspace,
@@ -70,6 +58,7 @@ import {
   upsertSubjectRecordToCloud,
   upsertTeacherScheduleToCloud,
   type FullLocalSchoolSnapshot,
+  type WorkspaceCollectionKey,
 } from './utils/firestoreSync';
 import type {
   AppThemeId,
@@ -370,25 +359,34 @@ export default function App() {
   );
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
-  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
-  const [firebaseAuthReady, setFirebaseAuthReady] = useState(false);
   const [cloudSyncing, setCloudSyncing] = useState(true);
   const [cloudConnected, setCloudConnected] = useState(false);
   const [cloudReconnectNonce, setCloudReconnectNonce] = useState(0);
-  const [cloudAuthError, setCloudAuthError] =
-    useState<FirebaseAuthErrorDetail | null>(null);
-  const [domainHelpModalOpen, setDomainHelpModalOpen] = useState(false);
-  const [startupSyncStep, setStartupSyncStep] = useState<StartupSyncStep>('done');
-  const [startupSyncInitialized, setStartupSyncInitialized] = useState(false);
-  const [startupSheetsSyncing, setStartupSheetsSyncing] = useState(false);
   const cloudConnectedRef = useRef(false);
   cloudConnectedRef.current = cloudConnected;
   const cloudCountsRef = useRef({
     students: 0,
     records: 0,
+    masterSubjects: 0,
     schedules: 0,
+    subjectAssignments: 0,
+    subjectRecords: 0,
     accounts: 0,
+    lateCorrectionRequests: 0,
   });
+  const cloudServerHydratedRef = useRef<Record<WorkspaceCollectionKey, boolean>>({
+    settings: false,
+    students: false,
+    records: false,
+    masterSubjects: false,
+    schedules: false,
+    subjectAssignments: false,
+    subjectRecords: false,
+    accounts: false,
+    lateCorrectionRequests: false,
+  });
+  const cloudWorkspaceBootstrappingRef = useRef(false);
+  const cloudRetryAttemptRef = useRef(0);
   const cloudHasNonEmptyRef = useRef({
     records: false,
     schedules: false,
@@ -756,26 +754,33 @@ export default function App() {
     return msg.includes('resource-exhausted') || msg.includes('quota exceeded');
   };
 
-  // Track Firebase Auth state passively (never required for automatic school workspace sync)
+  // Automatically subscribe to the shared school Firestore workspace on boot (ZERO Google login!)
+  // Listeners attach synchronously so even flaky networks or cold Netlify devices sync immediately.
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (user) => {
-      setFirebaseUser(user);
-      setFirebaseAuthReady(true);
-    });
-    return () => unsub();
-  }, []);
-
-  // Automatically connect to shared school Firestore workspace on boot (ZERO Google login prompt!)
-  useEffect(() => {
-    const workspaceId = resolveActiveCloudWorkspaceId(firebaseUser?.uid);
+    const workspaceId = resolveActiveCloudWorkspaceId();
     let cancelled = false;
-    let unsubscribeWorkspace: (() => void) | null = null;
+    let retryTimer: number | null = null;
 
     setCloudSyncing(true);
-    setCloudAuthError(null);
 
-    const bootstrapAndListen = async () => {
-      try {
+    const scheduleAutoReconnect = () => {
+      if (cancelled || retryTimer !== null || !isBrowserOnline()) return;
+      const attempt = Math.min(cloudRetryAttemptRef.current, 3);
+      cloudRetryAttemptRef.current = attempt + 1;
+      const delayMs = 5000 * Math.pow(2, attempt);
+      retryTimer = window.setTimeout(() => {
+        retryTimer = null;
+        if (!cancelled && isBrowserOnline()) {
+          setCloudReconnectNonce((n) => n + 1);
+        }
+      }, delayMs);
+    };
+
+    const unsubscribeWorkspace = subscribeToSchoolWorkspace(workspaceId, {
+      getFallbackSettings: () => latestDataRef.current.settings,
+      onWorkspaceMissing: () => {
+        if (cancelled || cloudWorkspaceBootstrappingRef.current) return;
+        cloudWorkspaceBootstrappingRef.current = true;
         const snapshot = latestFullSnapshotRef.current;
         const effectiveScriptUrl = resolveEffectiveGasScriptUrl(snapshot.settings.script_url);
         const normalizedSnapshot: FullLocalSchoolSnapshot = {
@@ -785,226 +790,228 @@ export default function App() {
             script_url: effectiveScriptUrl,
           },
         };
-
-        await ensureSchoolWorkspaceExists(workspaceId, normalizedSnapshot);
+        void ensureSchoolWorkspaceExists(workspaceId, normalizedSnapshot)
+          .catch(() => {
+            scheduleAutoReconnect();
+          })
+          .finally(() => {
+            cloudWorkspaceBootstrappingRef.current = false;
+          });
+      },
+      onServerSync: (collectionKey, count) => {
         if (cancelled) return;
-
-        unsubscribeWorkspace = subscribeToSchoolWorkspace(workspaceId, {
-          getFallbackSettings: () => latestDataRef.current.settings,
-          onSettings: (cloudSettings) => {
-            if (settingsSaveInFlightRef.current) return;
-            const resolvedSettings: SchoolSettings = {
-              ...cloudSettings,
-              script_url: resolveEffectiveGasScriptUrl(
-                cloudSettings.script_url || latestDataRef.current.settings.script_url
-              ),
-            };
-            latestDataRef.current.settings = resolvedSettings;
-            latestFullSnapshotRef.current.settings = resolvedSettings;
-            setSettings(resolvedSettings);
-            saveLocalSettings(resolvedSettings);
-            saveDefaultSchoolIdentity({
-              nama_sekolah: resolvedSettings.nama_sekolah,
-              logo_sekolah: resolvedSettings.logo_sekolah || '',
-            });
-          },
-          onStudents: (cloudStudents) => {
-            cloudCountsRef.current.students = cloudStudents.length;
-            latestDataRef.current.students = cloudStudents;
-            latestFullSnapshotRef.current.students = cloudStudents;
-            setStudents(cloudStudents);
-            saveLocalStudents(cloudStudents);
-          },
-          onRecords: (cloudRecords) => {
-            if (
-              !shouldApplyCloudCollectionSnapshot({
-                incomingCount: cloudRecords.length,
-                localCount: latestDataRef.current.records.length,
-                hasReceivedNonEmptyCloud: cloudHasNonEmptyRef.current.records,
-                gasAutoSyncConfigured: Boolean(
-                  resolveEffectiveGasScriptUrl(latestDataRef.current.settings.script_url)
-                ),
-              })
-            ) {
-              return;
-            }
-            if (cloudRecords.length > 0) {
-              cloudHasNonEmptyRef.current.records = true;
-            }
-            cloudCountsRef.current.records = cloudRecords.length;
-            latestDataRef.current.records = cloudRecords;
-            latestFullSnapshotRef.current.records = cloudRecords;
-            setRecords(cloudRecords);
-            saveLocalRecords(cloudRecords);
-          },
-          onMasterSubjects: (cloudSubjects) => {
-            latestFullSnapshotRef.current.masterSubjects = cloudSubjects;
-            setMasterSubjects(cloudSubjects);
-            saveMasterSubjects(cloudSubjects);
-          },
-          onTeacherSchedules: (cloudSchedules) => {
-            if (
-              !shouldApplyCloudCollectionSnapshot({
-                incomingCount: cloudSchedules.length,
-                localCount: latestFullSnapshotRef.current.teacherSchedules.length,
-                hasReceivedNonEmptyCloud: cloudHasNonEmptyRef.current.schedules,
-                gasAutoSyncConfigured: Boolean(
-                  resolveEffectiveGasScriptUrl(latestDataRef.current.settings.script_url)
-                ),
-              })
-            ) {
-              return;
-            }
-            if (cloudSchedules.length > 0) {
-              cloudHasNonEmptyRef.current.schedules = true;
-            }
-            cloudCountsRef.current.schedules = cloudSchedules.length;
-            latestFullSnapshotRef.current.teacherSchedules = cloudSchedules;
-            setTeacherSchedules(cloudSchedules);
-            saveTeacherSchedules(cloudSchedules);
-            syncTimetablesWithSchedules(cloudSchedules);
-          },
-          onSubjectAssignments: (cloudAssignments) => {
-            if (
-              !shouldApplyCloudCollectionSnapshot({
-                incomingCount: cloudAssignments.length,
-                localCount: latestFullSnapshotRef.current.subjectAssignments.length,
-                hasReceivedNonEmptyCloud: cloudHasNonEmptyRef.current.subjectAssignments,
-                gasAutoSyncConfigured: Boolean(
-                  resolveEffectiveGasScriptUrl(latestDataRef.current.settings.script_url)
-                ),
-              })
-            ) {
-              return;
-            }
-            if (cloudAssignments.length > 0) {
-              cloudHasNonEmptyRef.current.subjectAssignments = true;
-            }
-            latestFullSnapshotRef.current.subjectAssignments = cloudAssignments;
-            setSubjectAssignments(cloudAssignments);
-            saveSubjectAssignments(cloudAssignments);
-          },
-          onSubjectRecords: (cloudSubjectRecords) => {
-            if (
-              !shouldApplyCloudCollectionSnapshot({
-                incomingCount: cloudSubjectRecords.length,
-                localCount: latestFullSnapshotRef.current.subjectRecords.length,
-                hasReceivedNonEmptyCloud: cloudHasNonEmptyRef.current.subjectRecords,
-                gasAutoSyncConfigured: Boolean(
-                  resolveEffectiveGasScriptUrl(latestDataRef.current.settings.script_url)
-                ),
-              })
-            ) {
-              return;
-            }
-            if (cloudSubjectRecords.length > 0) {
-              cloudHasNonEmptyRef.current.subjectRecords = true;
-            }
-            latestFullSnapshotRef.current.subjectRecords = cloudSubjectRecords;
-            setSubjectRecords(cloudSubjectRecords);
-            saveSubjectRecords(cloudSubjectRecords);
-          },
-          onAccounts: (cloudAccounts) => {
-            cloudCountsRef.current.accounts = cloudAccounts.length;
-            latestFullSnapshotRef.current.accounts = cloudAccounts;
-            setAccounts(cloudAccounts);
-            saveUserAccounts(cloudAccounts);
-            setSession((prevSession) => {
-              if (!prevSession) return prevSession;
-              const matched = cloudAccounts.find(
-                (a) =>
-                  a.id === prevSession.userId ||
-                  a.username.toLowerCase() === prevSession.username.toLowerCase()
-              );
-              if (!matched) return prevSession;
-              const syncedSession: AuthSession = {
-                userId: matched.id,
-                username: matched.username,
-                nama: matched.nama,
-                nip: matched.nip,
-                role: matched.role,
-                jabatan: formatRoleLabel(matched.role, matched.kelas_binaan),
-                kelas_binaan: matched.kelas_binaan,
-                foto_profil: matched.foto_profil,
-              };
-              if (
-                syncedSession.userId === prevSession.userId &&
-                syncedSession.username === prevSession.username &&
-                syncedSession.nama === prevSession.nama &&
-                (syncedSession.nip || '') === (prevSession.nip || '') &&
-                syncedSession.role === prevSession.role &&
-                syncedSession.jabatan === prevSession.jabatan &&
-                (syncedSession.kelas_binaan || '') === (prevSession.kelas_binaan || '') &&
-                (syncedSession.foto_profil || '') === (prevSession.foto_profil || '')
-              ) {
-                return prevSession;
-              }
-              saveAuthSession(syncedSession);
-              return syncedSession;
-            });
-          },
-          onLateCorrectionRequests: (cloudRequests) => {
-            latestFullSnapshotRef.current.lateCorrectionRequests = cloudRequests;
-            setLateCorrectionRequests(cloudRequests);
-            saveLocalLateCorrectionRequests(cloudRequests);
-          },
-          onSyncActivity: () => {
-            setCloudConnected(true);
-            setCloudSyncing(false);
-            setLastSyncedAt(getCurrentTimeString());
-          },
-          onError: (err, path) => {
-            setCloudSyncing(false);
-            if (isQuotaExceededError(err)) {
-              pushToast({
-                type: 'warning',
-                title: 'Kuota Gratis Firestore Hari Ini Habis',
-                description:
-                  'Batas gratis harian Spark Plan tercapai (reset otomatis 00:00 PT / 14:00 WIB). Data lokal tetap aman digunakan.',
-              });
-              return;
-            }
-            pushToast({
-              type: 'error',
-              title: 'Gangguan Sinkronisasi Cloud',
-              description: `Gagal memuat data cloud (${path}). Data lokal tetap aman digunakan.`,
-            });
-          },
-        });
-
+        cloudServerHydratedRef.current[collectionKey] = true;
+        if (collectionKey !== 'settings') {
+          cloudCountsRef.current[collectionKey] = count;
+        }
+        cloudRetryAttemptRef.current = 0;
         setCloudConnected(true);
         setCloudSyncing(false);
         setLastSyncedAt(getCurrentTimeString());
-      } catch (err) {
+      },
+      onSettings: (cloudSettings) => {
+        if (settingsSaveInFlightRef.current) return;
+        const resolvedSettings: SchoolSettings = {
+          ...cloudSettings,
+          script_url: resolveEffectiveGasScriptUrl(
+            cloudSettings.script_url || latestDataRef.current.settings.script_url
+          ),
+        };
+        latestDataRef.current.settings = resolvedSettings;
+        latestFullSnapshotRef.current.settings = resolvedSettings;
+        setSettings(resolvedSettings);
+        saveLocalSettings(resolvedSettings);
+        saveDefaultSchoolIdentity({
+          nama_sekolah: resolvedSettings.nama_sekolah,
+          logo_sekolah: resolvedSettings.logo_sekolah || '',
+        });
+      },
+      onStudents: (cloudStudents) => {
+        cloudCountsRef.current.students = cloudStudents.length;
+        latestDataRef.current.students = cloudStudents;
+        latestFullSnapshotRef.current.students = cloudStudents;
+        setStudents(cloudStudents);
+        saveLocalStudents(cloudStudents);
+      },
+      onRecords: (cloudRecords) => {
+        if (
+          !shouldApplyCloudCollectionSnapshot({
+            incomingCount: cloudRecords.length,
+            localCount: latestDataRef.current.records.length,
+            hasReceivedNonEmptyCloud: cloudHasNonEmptyRef.current.records,
+            gasAutoSyncConfigured: Boolean(
+              resolveEffectiveGasScriptUrl(latestDataRef.current.settings.script_url)
+            ),
+          })
+        ) {
+          return;
+        }
+        if (cloudRecords.length > 0) {
+          cloudHasNonEmptyRef.current.records = true;
+        }
+        cloudCountsRef.current.records = cloudRecords.length;
+        latestDataRef.current.records = cloudRecords;
+        latestFullSnapshotRef.current.records = cloudRecords;
+        setRecords(cloudRecords);
+        saveLocalRecords(cloudRecords);
+      },
+      onMasterSubjects: (cloudSubjects) => {
+        cloudCountsRef.current.masterSubjects = cloudSubjects.length;
+        latestFullSnapshotRef.current.masterSubjects = cloudSubjects;
+        setMasterSubjects(cloudSubjects);
+        saveMasterSubjects(cloudSubjects);
+      },
+      onTeacherSchedules: (cloudSchedules) => {
+        if (
+          !shouldApplyCloudCollectionSnapshot({
+            incomingCount: cloudSchedules.length,
+            localCount: latestFullSnapshotRef.current.teacherSchedules.length,
+            hasReceivedNonEmptyCloud: cloudHasNonEmptyRef.current.schedules,
+            gasAutoSyncConfigured: Boolean(
+              resolveEffectiveGasScriptUrl(latestDataRef.current.settings.script_url)
+            ),
+          })
+        ) {
+          return;
+        }
+        if (cloudSchedules.length > 0) {
+          cloudHasNonEmptyRef.current.schedules = true;
+        }
+        cloudCountsRef.current.schedules = cloudSchedules.length;
+        latestFullSnapshotRef.current.teacherSchedules = cloudSchedules;
+        setTeacherSchedules(cloudSchedules);
+        saveTeacherSchedules(cloudSchedules);
+        syncTimetablesWithSchedules(cloudSchedules);
+      },
+      onSubjectAssignments: (cloudAssignments) => {
+        if (
+          !shouldApplyCloudCollectionSnapshot({
+            incomingCount: cloudAssignments.length,
+            localCount: latestFullSnapshotRef.current.subjectAssignments.length,
+            hasReceivedNonEmptyCloud: cloudHasNonEmptyRef.current.subjectAssignments,
+            gasAutoSyncConfigured: Boolean(
+              resolveEffectiveGasScriptUrl(latestDataRef.current.settings.script_url)
+            ),
+          })
+        ) {
+          return;
+        }
+        if (cloudAssignments.length > 0) {
+          cloudHasNonEmptyRef.current.subjectAssignments = true;
+        }
+        cloudCountsRef.current.subjectAssignments = cloudAssignments.length;
+        latestFullSnapshotRef.current.subjectAssignments = cloudAssignments;
+        setSubjectAssignments(cloudAssignments);
+        saveSubjectAssignments(cloudAssignments);
+      },
+      onSubjectRecords: (cloudSubjectRecords) => {
+        if (
+          !shouldApplyCloudCollectionSnapshot({
+            incomingCount: cloudSubjectRecords.length,
+            localCount: latestFullSnapshotRef.current.subjectRecords.length,
+            hasReceivedNonEmptyCloud: cloudHasNonEmptyRef.current.subjectRecords,
+            gasAutoSyncConfigured: Boolean(
+              resolveEffectiveGasScriptUrl(latestDataRef.current.settings.script_url)
+            ),
+          })
+        ) {
+          return;
+        }
+        if (cloudSubjectRecords.length > 0) {
+          cloudHasNonEmptyRef.current.subjectRecords = true;
+        }
+        cloudCountsRef.current.subjectRecords = cloudSubjectRecords.length;
+        latestFullSnapshotRef.current.subjectRecords = cloudSubjectRecords;
+        setSubjectRecords(cloudSubjectRecords);
+        saveSubjectRecords(cloudSubjectRecords);
+      },
+      onAccounts: (cloudAccounts) => {
+        cloudCountsRef.current.accounts = cloudAccounts.length;
+        latestFullSnapshotRef.current.accounts = cloudAccounts;
+        setAccounts(cloudAccounts);
+        saveUserAccounts(cloudAccounts);
+        setSession((prevSession) => {
+          if (!prevSession) return prevSession;
+          const matched = cloudAccounts.find(
+            (a) =>
+              a.id === prevSession.userId ||
+              a.username.toLowerCase() === prevSession.username.toLowerCase()
+          );
+          if (!matched) return prevSession;
+          const syncedSession: AuthSession = {
+            userId: matched.id,
+            username: matched.username,
+            nama: matched.nama,
+            nip: matched.nip,
+            role: matched.role,
+            jabatan: formatRoleLabel(matched.role, matched.kelas_binaan),
+            kelas_binaan: matched.kelas_binaan,
+            foto_profil: matched.foto_profil,
+          };
+          if (
+            syncedSession.userId === prevSession.userId &&
+            syncedSession.username === prevSession.username &&
+            syncedSession.nama === prevSession.nama &&
+            (syncedSession.nip || '') === (prevSession.nip || '') &&
+            syncedSession.role === prevSession.role &&
+            syncedSession.jabatan === prevSession.jabatan &&
+            (syncedSession.kelas_binaan || '') === (prevSession.kelas_binaan || '') &&
+            (syncedSession.foto_profil || '') === (prevSession.foto_profil || '')
+          ) {
+            return prevSession;
+          }
+          saveAuthSession(syncedSession);
+          return syncedSession;
+        });
+      },
+      onLateCorrectionRequests: (cloudRequests) => {
+        cloudCountsRef.current.lateCorrectionRequests = cloudRequests.length;
+        latestFullSnapshotRef.current.lateCorrectionRequests = cloudRequests;
+        setLateCorrectionRequests(cloudRequests);
+        saveLocalLateCorrectionRequests(cloudRequests);
+      },
+      onSyncActivity: () => {
         if (cancelled) return;
-        setCloudConnected(false);
+        setCloudConnected(true);
         setCloudSyncing(false);
+        setLastSyncedAt(getCurrentTimeString());
+      },
+      onError: (err, path) => {
+        if (cancelled) return;
+        setCloudSyncing(false);
+        if (isQuotaExceededError(err)) {
+          pushToast({
+            type: 'warning',
+            title: 'Kuota Gratis Firestore Hari Ini Habis',
+            description:
+              'Batas gratis harian Spark Plan tercapai (reset otomatis 00:00 PT / 14:00 WIB). Data lokal tetap aman digunakan.',
+          });
+          return;
+        }
+        setCloudConnected(false);
+        scheduleAutoReconnect();
         if (isBrowserOnline()) {
           pushToast({
             type: 'warning',
-            title: 'Sinkronisasi Cloud Tertunda',
-            description:
-              err instanceof Error
-                ? `${err.message} — Data tetap aman di cache lokal dan akan mencoba terhubung ulang otomatis.`
-                : 'Periksa koneksi internet. Aplikasi akan mencoba terhubung ulang otomatis.',
+            title: 'Menyambungkan Ulang Cloud Firebase',
+            description: `Koneksi ke ${path} terganggu sementara. Aplikasi mencoba menyinkronkan ulang otomatis.`,
           });
         }
-      }
-    };
-
-    void bootstrapAndListen();
+      },
+    });
 
     return () => {
       cancelled = true;
-      if (unsubscribeWorkspace) {
-        unsubscribeWorkspace();
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
       }
+      unsubscribeWorkspace();
     };
-  }, [firebaseUser?.uid, cloudReconnectNonce, pushToast]);
+  }, [cloudReconnectNonce, pushToast]);
 
   const runCloudWrite = useCallback(
     (writer: (workspaceId: string) => Promise<void>) => {
-      const workspaceId = resolveActiveCloudWorkspaceId(firebaseUser?.uid);
+      const workspaceId = resolveActiveCloudWorkspaceId();
       void writer(workspaceId)
         .then(() => {
           setCloudConnected(true);
@@ -1030,66 +1037,157 @@ export default function App() {
           }
         });
     },
-    [firebaseUser?.uid, pushToast]
+    [pushToast]
   );
 
-  // Automatic reconnect without Google OAuth login popup
-  const handleConnectCloud = useCallback(
-    async (_loginHintEmail?: string): Promise<boolean> => {
+  // Pull the latest server data directly from Firestore (zero Google Auth required)
+  const handlePullLatestFromCloud = useCallback(
+    async (silent = false): Promise<boolean> => {
+      const workspaceId = resolveActiveCloudWorkspaceId();
       setCloudSyncing(true);
-      setCloudAuthError(null);
-      setDomainHelpModalOpen(false);
       try {
-        const workspaceId = resolveActiveCloudWorkspaceId(firebaseUser?.uid);
-        await ensureSchoolWorkspaceExists(workspaceId, latestFullSnapshotRef.current);
+        const remote = await pullSchoolWorkspaceFromServer(
+          workspaceId,
+          latestDataRef.current.settings
+        );
+
+        const resolvedSettings: SchoolSettings = {
+          ...remote.settings,
+          script_url: resolveEffectiveGasScriptUrl(
+            remote.settings.script_url || latestDataRef.current.settings.script_url
+          ),
+        };
+        latestDataRef.current.settings = resolvedSettings;
+        latestFullSnapshotRef.current.settings = resolvedSettings;
+        setSettings(resolvedSettings);
+        saveLocalSettings(resolvedSettings);
+        saveDefaultSchoolIdentity({
+          nama_sekolah: resolvedSettings.nama_sekolah,
+          logo_sekolah: resolvedSettings.logo_sekolah || '',
+        });
+        cloudServerHydratedRef.current.settings = true;
+
+        if (remote.students.length > 0) {
+          cloudCountsRef.current.students = remote.students.length;
+          cloudServerHydratedRef.current.students = true;
+          latestDataRef.current.students = remote.students;
+          latestFullSnapshotRef.current.students = remote.students;
+          setStudents(remote.students);
+          saveLocalStudents(remote.students);
+        }
+
+        if (remote.records.length > 0 || cloudHasNonEmptyRef.current.records) {
+          if (remote.records.length > 0) {
+            cloudHasNonEmptyRef.current.records = true;
+          }
+          cloudCountsRef.current.records = remote.records.length;
+          cloudServerHydratedRef.current.records = true;
+          latestDataRef.current.records = remote.records;
+          latestFullSnapshotRef.current.records = remote.records;
+          setRecords(remote.records);
+          saveLocalRecords(remote.records);
+        }
+
+        if (remote.masterSubjects.length > 0) {
+          cloudCountsRef.current.masterSubjects = remote.masterSubjects.length;
+          cloudServerHydratedRef.current.masterSubjects = true;
+          latestFullSnapshotRef.current.masterSubjects = remote.masterSubjects;
+          setMasterSubjects(remote.masterSubjects);
+          saveMasterSubjects(remote.masterSubjects);
+        }
+
+        if (remote.teacherSchedules.length > 0 || cloudHasNonEmptyRef.current.schedules) {
+          if (remote.teacherSchedules.length > 0) {
+            cloudHasNonEmptyRef.current.schedules = true;
+          }
+          cloudCountsRef.current.schedules = remote.teacherSchedules.length;
+          cloudServerHydratedRef.current.schedules = true;
+          latestFullSnapshotRef.current.teacherSchedules = remote.teacherSchedules;
+          setTeacherSchedules(remote.teacherSchedules);
+          saveTeacherSchedules(remote.teacherSchedules);
+          syncTimetablesWithSchedules(remote.teacherSchedules);
+        }
+
+        if (
+          remote.subjectAssignments.length > 0 ||
+          cloudHasNonEmptyRef.current.subjectAssignments
+        ) {
+          if (remote.subjectAssignments.length > 0) {
+            cloudHasNonEmptyRef.current.subjectAssignments = true;
+          }
+          cloudCountsRef.current.subjectAssignments = remote.subjectAssignments.length;
+          cloudServerHydratedRef.current.subjectAssignments = true;
+          latestFullSnapshotRef.current.subjectAssignments = remote.subjectAssignments;
+          setSubjectAssignments(remote.subjectAssignments);
+          saveSubjectAssignments(remote.subjectAssignments);
+        }
+
+        if (remote.subjectRecords.length > 0 || cloudHasNonEmptyRef.current.subjectRecords) {
+          if (remote.subjectRecords.length > 0) {
+            cloudHasNonEmptyRef.current.subjectRecords = true;
+          }
+          cloudCountsRef.current.subjectRecords = remote.subjectRecords.length;
+          cloudServerHydratedRef.current.subjectRecords = true;
+          latestFullSnapshotRef.current.subjectRecords = remote.subjectRecords;
+          setSubjectRecords(remote.subjectRecords);
+          saveSubjectRecords(remote.subjectRecords);
+        }
+
+        if (remote.accounts.length > 0) {
+          cloudCountsRef.current.accounts = remote.accounts.length;
+          cloudServerHydratedRef.current.accounts = true;
+          latestFullSnapshotRef.current.accounts = remote.accounts;
+          setAccounts(remote.accounts);
+          saveUserAccounts(remote.accounts);
+        }
+
+        if (remote.lateCorrectionRequests) {
+          cloudCountsRef.current.lateCorrectionRequests = remote.lateCorrectionRequests.length;
+          cloudServerHydratedRef.current.lateCorrectionRequests = true;
+          latestFullSnapshotRef.current.lateCorrectionRequests = remote.lateCorrectionRequests;
+          setLateCorrectionRequests(remote.lateCorrectionRequests);
+          saveLocalLateCorrectionRequests(remote.lateCorrectionRequests);
+        }
+
         setCloudConnected(true);
         setCloudSyncing(false);
         setLastSyncedAt(getCurrentTimeString());
-        setCloudReconnectNonce((n) => n + 1);
-        pushToast({
-          type: 'success',
-          title: 'Cloud Firebase Terhubung Otomatis',
-          description:
-            'Sinkronisasi real-time lintas perangkat aktif tanpa perlu login akun Google.',
-        });
+        if (!silent) {
+          pushToast({
+            type: 'success',
+            title: 'Data Terbaru Berhasil Dimuat dari Cloud',
+            description: `${remote.students.length} siswa, ${remote.records.length} presensi, ${remote.accounts.length} akun, dan ${remote.teacherSchedules.length} jadwal diperbarui otomatis tanpa login Google.`,
+          });
+        }
         return true;
       } catch (err) {
         setCloudSyncing(false);
-        const hostname =
-          typeof window !== 'undefined' ? window.location.hostname : 'localhost';
-        const parsed = parseFirebaseAuthError(err, hostname, firebaseConfig.projectId);
-        setCloudAuthError(parsed);
-        pushToast({
-          type: 'error',
-          title: 'Gagal Menghubungkan Cloud Firebase',
-          description:
-            err instanceof Error
-              ? err.message
-              : 'Periksa koneksi internet dan coba lagi.',
-        });
+        if (!silent) {
+          pushToast({
+            type: 'warning',
+            title: 'Gagal Memuat Ulang Cloud Firebase',
+            description:
+              err instanceof Error
+                ? err.message
+                : 'Periksa koneksi internet Anda lalu coba kembali.',
+          });
+        }
         return false;
       }
     },
-    [firebaseUser?.uid, pushToast]
+    [pushToast]
   );
 
-  const handleDisconnectCloud = useCallback(async () => {
+  // Automatic reconnect without Google OAuth login popup
+  const handleConnectCloud = useCallback(async (): Promise<boolean> => {
     setCloudSyncing(true);
-    try {
-      await signOutFirebase().catch(() => {});
-      setCloudReconnectNonce((n) => n + 1);
-      pushToast({
-        type: 'info',
-        title: 'Koneksi Cloud Disegarkan',
-        description: 'Sinkronisasi otomatis Firebase tetap aktif untuk seluruh perangkat sekolah.',
-      });
-    } finally {
-      setCloudSyncing(false);
-    }
-  }, [pushToast]);
+    cloudRetryAttemptRef.current = 0;
+    setCloudReconnectNonce((n) => n + 1);
+    return handlePullLatestFromCloud(false);
+  }, [handlePullLatestFromCloud]);
 
   const handlePushLocalToCloud = useCallback(async () => {
-    const workspaceId = resolveActiveCloudWorkspaceId(firebaseUser?.uid);
+    const workspaceId = resolveActiveCloudWorkspaceId();
     setCloudSyncing(true);
     try {
       const snapshot = latestFullSnapshotRef.current;
@@ -1110,7 +1208,7 @@ export default function App() {
     } finally {
       setCloudSyncing(false);
     }
-  }, [firebaseUser?.uid, pushToast]);
+  }, [pushToast]);
 
   const syncFromGas = useCallback(
     async (
@@ -1202,7 +1300,12 @@ export default function App() {
             (flushResult.remaining === 0 &&
               studentsSaveInFlightCountRef.current === 0 &&
               lastLocalStudentsSaveAtRef.current <= fetchStartedAt)) &&
-          remote.students.length > 0;
+          shouldApplyGasCollectionUpdate({
+            forcePullRemote,
+            cloudServerHydrated: cloudServerHydratedRef.current.students,
+            cloudItemCount: cloudCountsRef.current.students,
+            gasItemCount: remote.students.length,
+          });
 
         if (canApplyRemoteStudents) {
           const mergedStudents = mergeStudentsPreservingArchives(
@@ -1221,7 +1324,12 @@ export default function App() {
             (flushResult.remaining === 0 &&
               recordsSaveInFlightCountRef.current === 0 &&
               lastLocalRecordsSaveAtRef.current <= fetchStartedAt)) &&
-          remote.records.length > 0;
+          shouldApplyGasCollectionUpdate({
+            forcePullRemote,
+            cloudServerHydrated: cloudServerHydratedRef.current.records,
+            cloudItemCount: cloudCountsRef.current.records,
+            gasItemCount: remote.records.length,
+          });
 
         if (canApplyRemoteRecords) {
           latestDataRef.current.records = remote.records;
@@ -1233,7 +1341,8 @@ export default function App() {
         const shouldSkipSettingsMerge =
           !forcePullRemote &&
           (settingsSaveInFlightRef.current ||
-            lastLocalSettingsSaveAtRef.current > fetchStartedAt);
+            lastLocalSettingsSaveAtRef.current > fetchStartedAt ||
+            cloudServerHydratedRef.current.settings);
 
         const hasRemoteSettingsFields =
           Boolean(remote.settings) &&
@@ -1335,7 +1444,12 @@ export default function App() {
 
         let syncedAccountsCount = remote.accounts.length;
         const canApplyRemoteAccounts =
-          remote.accounts.length > 0 &&
+          shouldApplyGasCollectionUpdate({
+            forcePullRemote,
+            cloudServerHydrated: cloudServerHydratedRef.current.accounts,
+            cloudItemCount: cloudCountsRef.current.accounts,
+            gasItemCount: remote.accounts.length,
+          }) &&
           (forcePullRemote ||
             (!accountsSaveInFlightRef.current &&
               lastLocalAccountsSaveAtRef.current <= fetchStartedAt));
@@ -1418,20 +1532,37 @@ export default function App() {
             academicSaveInFlightCountRef.current === 0 &&
             lastLocalAcademicSaveAtRef.current <= fetchStartedAt)
         ) {
-          if (remote.masterSubjects.length > 0) {
+          if (
+            shouldApplyGasCollectionUpdate({
+              forcePullRemote,
+              cloudServerHydrated: cloudServerHydratedRef.current.masterSubjects,
+              cloudItemCount: cloudCountsRef.current.masterSubjects,
+              gasItemCount: remote.masterSubjects.length,
+            })
+          ) {
             latestFullSnapshotRef.current.masterSubjects = remote.masterSubjects;
             setMasterSubjects(remote.masterSubjects);
             saveMasterSubjects(remote.masterSubjects);
           }
-          if (remote.teacherSchedules.length > 0 || remote.subjectAssignments.length > 0) {
-            const baseSchedules =
-              remote.teacherSchedules.length > 0
-                ? remote.teacherSchedules
-                : latestFullSnapshotRef.current.teacherSchedules;
-            const baseAssignments =
-              remote.subjectAssignments.length > 0
-                ? remote.subjectAssignments
-                : latestFullSnapshotRef.current.subjectAssignments;
+          const applyGasSchedules = shouldApplyGasCollectionUpdate({
+            forcePullRemote,
+            cloudServerHydrated: cloudServerHydratedRef.current.schedules,
+            cloudItemCount: cloudCountsRef.current.schedules,
+            gasItemCount: remote.teacherSchedules.length,
+          });
+          const applyGasAssignments = shouldApplyGasCollectionUpdate({
+            forcePullRemote,
+            cloudServerHydrated: cloudServerHydratedRef.current.subjectAssignments,
+            cloudItemCount: cloudCountsRef.current.subjectAssignments,
+            gasItemCount: remote.subjectAssignments.length,
+          });
+          if (applyGasSchedules || applyGasAssignments) {
+            const baseSchedules = applyGasSchedules
+              ? remote.teacherSchedules
+              : latestFullSnapshotRef.current.teacherSchedules;
+            const baseAssignments = applyGasAssignments
+              ? remote.subjectAssignments
+              : latestFullSnapshotRef.current.subjectAssignments;
             const reconciled = reconcileSchedulesAndAssignments(
               baseSchedules,
               baseAssignments,
@@ -1445,7 +1576,14 @@ export default function App() {
             setSubjectAssignments(reconciled.assignments);
             saveSubjectAssignments(reconciled.assignments);
           }
-          if (remote.subjectRecords.length > 0) {
+          if (
+            shouldApplyGasCollectionUpdate({
+              forcePullRemote,
+              cloudServerHydrated: cloudServerHydratedRef.current.subjectRecords,
+              cloudItemCount: cloudCountsRef.current.subjectRecords,
+              gasItemCount: remote.subjectRecords.length,
+            })
+          ) {
             latestFullSnapshotRef.current.subjectRecords = remote.subjectRecords;
             setSubjectRecords(remote.subjectRecords);
             saveSubjectRecords(remote.subjectRecords);
@@ -1462,11 +1600,16 @@ export default function App() {
           subjectRecordsCount: remote.subjectRecords.length,
         };
 
-        // Bridge Google Sheets data -> Firestore automatically once if Firestore workspace is still empty,
-        // or when an explicit forcePullRemote sync runs, without creating ping-pong loops.
+        // Bridge Google Sheets data -> Firestore automatically once ONLY AFTER Firestore
+        // server hydration confirms a collection is empty (prevents fresh-device 500-write races).
+        const isCloudServerHydrated =
+          cloudServerHydratedRef.current.settings &&
+          cloudServerHydratedRef.current.students &&
+          cloudServerHydratedRef.current.accounts;
         if (
           shouldBridgeGasDataToFirestore({
             cloudConnected: cloudConnectedRef.current,
+            cloudServerHydrated: isCloudServerHydrated,
             alreadyBridged: bridgedGasToFirestoreRef.current,
             forcePullRemote,
             gasResult: gasResultSummary,
@@ -1474,7 +1617,7 @@ export default function App() {
           })
         ) {
           bridgedGasToFirestoreRef.current = true;
-          const workspaceId = resolveActiveCloudWorkspaceId(firebaseUser?.uid);
+          const workspaceId = resolveActiveCloudWorkspaceId();
           void pushFullLocalStateToCloud(workspaceId, latestFullSnapshotRef.current, false).catch(
             () => {
               // Keep silent; local and Sheets data remain intact
@@ -1663,6 +1806,10 @@ export default function App() {
 
     const handleResumeSync = () => {
       if (document.visibilityState === 'visible' && isBrowserOnline()) {
+        if (!cloudConnectedRef.current) {
+          cloudRetryAttemptRef.current = 0;
+          setCloudReconnectNonce((n) => n + 1);
+        }
         if (loadSyncQueue().length > 0) {
           void flushOfflineQueueNow({ silentIfEmpty: true });
         } else {
@@ -1950,7 +2097,7 @@ export default function App() {
         latestFullSnapshotRef.current.settings = linkedSettings;
         setSettings(linkedSettings);
         saveLocalSettings(linkedSettings);
-        const workspaceId = resolveActiveCloudWorkspaceId(firebaseUser?.uid);
+        const workspaceId = resolveActiveCloudWorkspaceId();
         void saveSchoolSettingsToCloud(workspaceId, linkedSettings).catch(() => {});
       }
       lastLocalSettingsSaveAtRef.current = 0;
@@ -1961,63 +2108,7 @@ export default function App() {
       const syncResult = await syncFromGas(trimmed, false, { forcePullRemote: true });
       return syncResult.ok;
     },
-    [firebaseUser?.uid, pushToast, syncFromGas]
-  );
-
-  // Automatic sync is always enabled on startup — never interrupt with manual Firebase/Sheets login modal
-  useEffect(() => {
-    if (showSplash || !firebaseAuthReady || startupSyncInitialized) return;
-    const nextStep = resolveInitialStartupSyncStep({
-      firebaseConnected: true,
-      sheetsUrl: resolveEffectiveGasScriptUrl(settings.script_url),
-      dismissed: false,
-      autoCloudEnabled: true,
-    });
-    setStartupSyncStep(nextStep);
-    setStartupSyncInitialized(true);
-  }, [
-    showSplash,
-    firebaseAuthReady,
-    startupSyncInitialized,
-    settings.script_url,
-  ]);
-
-  useEffect(() => {
-    if (startupSyncStep !== 'firebase') return;
-    if (!cloudConnected) return;
-    setStartupSyncStep((prev) =>
-      resolveNextStartupSyncStep(prev, {
-        firebaseConnected: true,
-        sheetsConnected: true,
-      })
-    );
-  }, [startupSyncStep, cloudConnected]);
-
-  const handleStartupConfirmFirebase = useCallback(
-    async (loginHintEmail: string): Promise<boolean> => {
-      const ok = await handleConnectCloud(loginHintEmail);
-      if (ok) {
-        setStartupSyncStep('sheets');
-      }
-      return ok;
-    },
-    [handleConnectCloud]
-  );
-
-  const handleStartupConfirmSheets = useCallback(
-    async (scriptUrl: string): Promise<boolean> => {
-      setStartupSheetsSyncing(true);
-      try {
-        const ok = await handleTestAndSyncSheets(scriptUrl);
-        if (ok) {
-          setStartupSyncStep('done');
-        }
-        return ok;
-      } finally {
-        setStartupSheetsSyncing(false);
-      }
-    },
-    [handleTestAndSyncSheets]
+    [pushToast, syncFromGas]
   );
 
   const handleUpdateFonnteConfig = useCallback((next: FonnteConfig) => {
@@ -3662,7 +3753,7 @@ export default function App() {
         });
       }
 
-      const workspaceId = resolveActiveCloudWorkspaceId(firebaseUser?.uid);
+      const workspaceId = resolveActiveCloudWorkspaceId();
       const studentsToArchiveInCloud = archiveRes.yearChanged
         ? archiveRes.students.filter(
             (s) => resolveItemAcademicYear(s.tahun_ajaran, previousYear) === previousYear
@@ -3743,7 +3834,7 @@ export default function App() {
         description: `"${saved.nama_sekolah}" dan logo saat ini telah dijadikan default aplikasi.`,
       });
 
-      const workspaceId = resolveActiveCloudWorkspaceId(firebaseUser?.uid);
+      const workspaceId = resolveActiveCloudWorkspaceId();
       try {
         await saveSchoolSettingsToCloud(workspaceId, nextSettings);
         setCloudConnected(true);
@@ -5212,16 +5303,11 @@ export default function App() {
           }
           if (!cloudConnected) {
             void handleConnectCloud();
+          } else {
+            void handlePullLatestFromCloud(false);
           }
           if (settings.script_url.trim()) {
-            void syncFromGas(settings.script_url, false, { forcePullRemote: true });
-          } else if (cloudConnected) {
-            pushToast({
-              type: 'success',
-              title: 'Cloud Firebase Tersinkron Otomatis',
-              description:
-                'Semua data pada perangkat ini aktif tersinkron otomatis melalui Cloud Firebase.',
-            });
+            void syncFromGas(settings.script_url, true);
           }
         }}
         cloudSync={{
@@ -5464,13 +5550,13 @@ export default function App() {
               displayName: AUTO_WORKSPACE_DISPLAY_NAME,
               lastSyncedAt,
               quota: firestoreQuota,
-              authError: cloudAuthError,
-              onDismissAuthError: () => setCloudAuthError(null),
               onResetLocalQuota: handleResetLocalQuota,
               onConnect: async () => {
                 await handleConnectCloud();
               },
-              onDisconnect: handleDisconnectCloud,
+              onPullFromCloud: async () => {
+                await handlePullLatestFromCloud(false);
+              },
               onPushLocalToCloud: handlePushLocalToCloud,
             }}
             initialSubMenu={settingsInitialSubMenu}
@@ -5534,29 +5620,6 @@ export default function App() {
         }}
         onSubmit={handleLoginSubmit}
         onResetPassword={handleResetPasswordWithNip}
-      />
-
-      <StartupSyncModal
-        open={!showSplash && startupSyncStep !== 'done'}
-        step={startupSyncStep}
-        firebaseConnected={cloudConnected || Boolean(firebaseUser)}
-        firebaseSyncing={cloudSyncing}
-        sheetsSyncing={startupSheetsSyncing}
-        initialSheetsUrl={settings.script_url}
-        errorMessage={cloudAuthError && !cloudAuthError.isUnauthorizedDomain ? cloudAuthError.description : null}
-        onConfirmFirebase={handleStartupConfirmFirebase}
-        onConfirmSheets={handleStartupConfirmSheets}
-        onDismiss={() => setStartupSyncStep('done')}
-      />
-
-      <FirebaseDomainHelpModal
-        open={domainHelpModalOpen}
-        error={cloudAuthError}
-        retrying={cloudSyncing}
-        onClose={() => setDomainHelpModalOpen(false)}
-        onRetry={async () => {
-          await handleConnectCloud();
-        }}
       />
     </>
   );

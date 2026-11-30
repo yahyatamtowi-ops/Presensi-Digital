@@ -3,7 +3,9 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
+  getDocsFromServer,
   onSnapshot,
   query,
   serverTimestamp,
@@ -12,6 +14,7 @@ import {
   where,
   writeBatch,
   type DocumentData,
+  type Query,
   type Unsubscribe,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
@@ -60,6 +63,17 @@ export interface FullLocalSchoolSnapshot {
   lateCorrectionRequests?: LateCorrectionRequest[];
 }
 
+export type WorkspaceCollectionKey =
+  | 'settings'
+  | 'students'
+  | 'records'
+  | 'masterSubjects'
+  | 'schedules'
+  | 'subjectAssignments'
+  | 'subjectRecords'
+  | 'accounts'
+  | 'lateCorrectionRequests';
+
 export interface WorkspaceSubscriptionCallbacks {
   getFallbackSettings: () => SchoolSettings;
   onSettings: (settings: SchoolSettings) => void;
@@ -71,6 +85,8 @@ export interface WorkspaceSubscriptionCallbacks {
   onSubjectRecords: (records: SubjectAttendanceRecord[]) => void;
   onAccounts: (accounts: UserAccount[]) => void;
   onLateCorrectionRequests?: (requests: LateCorrectionRequest[]) => void;
+  onWorkspaceMissing?: () => void;
+  onServerSync?: (collectionKey: WorkspaceCollectionKey, count: number) => void;
   onSyncActivity: () => void;
   onError: (err: unknown, path: string) => void;
 }
@@ -278,12 +294,20 @@ export function subscribeToSchoolWorkspace(
         if (!snap.metadata.fromCache) {
           recordFirestoreOps({ reads: 1 });
         }
-        if (!snap.exists()) return;
+        if (!snap.exists()) {
+          if (!snap.metadata.fromCache) {
+            callbacks.onWorkspaceMissing?.();
+          }
+          return;
+        }
         const nextSettings = extractSchoolSettingsFromDoc(
           snap.data(),
           callbacks.getFallbackSettings()
         );
         callbacks.onSettings(nextSettings);
+        if (!snap.metadata.fromCache) {
+          callbacks.onServerSync?.('settings', 1);
+        }
         callbacks.onSyncActivity();
       },
       (error) => {
@@ -303,9 +327,10 @@ export function subscribeToSchoolWorkspace(
       (snap) => {
         if (!snap.metadata.fromCache) {
           recordFirestoreOps({ reads: Math.max(1, snap.docChanges().length) });
+          callbacks.onServerSync?.('students', snap.size);
         }
-        // Never overwrite local state with a partial offline latency-compensated cache echo
-        if (snap.metadata.fromCache && snap.metadata.hasPendingWrites) return;
+        // Never overwrite local state with a partial offline latency-compensated or cold empty cache echo
+        if (snap.metadata.fromCache && (snap.metadata.hasPendingWrites || snap.empty)) return;
         if (snap.empty) return;
         const list: Student[] = snap.docs
           .map((d) => {
@@ -338,9 +363,10 @@ export function subscribeToSchoolWorkspace(
       (snap) => {
         if (!snap.metadata.fromCache) {
           recordFirestoreOps({ reads: Math.max(1, snap.docChanges().length) });
+          callbacks.onServerSync?.('records', snap.size);
         }
-        // Never overwrite local attendance with a partial offline latency-compensated cache echo
-        if (snap.metadata.fromCache && snap.metadata.hasPendingWrites) return;
+        // Never overwrite local attendance with a partial offline latency-compensated or cold empty cache echo
+        if (snap.metadata.fromCache && (snap.metadata.hasPendingWrites || snap.empty)) return;
         const list: AttendanceRecord[] = snap.docs
           .map((d) => {
             const data = d.data();
@@ -385,7 +411,9 @@ export function subscribeToSchoolWorkspace(
       (snap) => {
         if (!snap.metadata.fromCache) {
           recordFirestoreOps({ reads: Math.max(1, snap.docChanges().length) });
+          callbacks.onServerSync?.('masterSubjects', snap.size);
         }
+        if (snap.metadata.fromCache && snap.empty) return;
         if (snap.empty) return;
         const list: MasterSubject[] = snap.docs
           .map((d) => {
@@ -415,7 +443,9 @@ export function subscribeToSchoolWorkspace(
       (snap) => {
         if (!snap.metadata.fromCache) {
           recordFirestoreOps({ reads: Math.max(1, snap.docChanges().length) });
+          callbacks.onServerSync?.('schedules', snap.size);
         }
+        if (snap.metadata.fromCache && snap.empty) return;
         const list: TeacherSchedule[] = snap.docs.map((d) => {
           const data = d.data();
           return {
@@ -448,7 +478,9 @@ export function subscribeToSchoolWorkspace(
       (snap) => {
         if (!snap.metadata.fromCache) {
           recordFirestoreOps({ reads: Math.max(1, snap.docChanges().length) });
+          callbacks.onServerSync?.('subjectAssignments', snap.size);
         }
+        if (snap.metadata.fromCache && snap.empty) return;
         const list: SubjectAssignment[] = snap.docs.map((d) => {
           const data = d.data();
           return {
@@ -482,7 +514,9 @@ export function subscribeToSchoolWorkspace(
       (snap) => {
         if (!snap.metadata.fromCache) {
           recordFirestoreOps({ reads: Math.max(1, snap.docChanges().length) });
+          callbacks.onServerSync?.('subjectRecords', snap.size);
         }
+        if (snap.metadata.fromCache && snap.empty) return;
         const list: SubjectAttendanceRecord[] = snap.docs
           .map((d) => {
             const data = d.data();
@@ -520,7 +554,9 @@ export function subscribeToSchoolWorkspace(
       (snap) => {
         if (!snap.metadata.fromCache) {
           recordFirestoreOps({ reads: Math.max(1, snap.docChanges().length) });
+          callbacks.onServerSync?.('accounts', snap.size);
         }
+        if (snap.metadata.fromCache && snap.empty) return;
         if (snap.empty) return;
         const list: UserAccount[] = snap.docs.map((d) => {
           const data = d.data();
@@ -561,7 +597,9 @@ export function subscribeToSchoolWorkspace(
         (snap) => {
           if (!snap.metadata.fromCache) {
             recordFirestoreOps({ reads: Math.max(1, snap.docChanges().length) });
+            callbacks.onServerSync?.('lateCorrectionRequests', snap.size);
           }
+          if (snap.metadata.fromCache && snap.empty) return;
           const list: LateCorrectionRequest[] = snap.docs
             .map((d) => {
               const data = d.data();
@@ -610,6 +648,287 @@ export function subscribeToSchoolWorkspace(
       unsub();
     }
   };
+}
+
+async function getDocsPreferServer(q: Query<DocumentData>) {
+  try {
+    return await getDocsFromServer(q);
+  } catch {
+    return await getDocs(q);
+  }
+}
+
+/**
+ * Explicitly pulls the latest live school workspace directly from the Firestore server
+ * (zero Google Auth required). Useful for instant manual refresh across devices.
+ */
+export async function pullSchoolWorkspaceFromServer(
+  uid: string,
+  fallbackSettings: SchoolSettings
+): Promise<FullLocalSchoolSnapshot> {
+  const schoolRef = doc(db, 'schools', uid);
+  const readParent = async () => {
+    try {
+      return await getDocFromServer(schoolRef);
+    } catch {
+      return await getDoc(schoolRef);
+    }
+  };
+
+  try {
+    const [
+      parentSnap,
+      studentsSnap,
+      recordsSnap,
+      subjectsSnap,
+      schedulesSnap,
+      assignmentsSnap,
+      subjectRecordsSnap,
+      accountsSnap,
+      lateRequestsSnap,
+    ] = await Promise.all([
+      readParent(),
+      getDocsPreferServer(
+        query(collection(db, 'schools', uid, 'students'), where('ownerId', '==', uid))
+      ),
+      getDocsPreferServer(
+        query(collection(db, 'schools', uid, 'attendance'), where('ownerId', '==', uid))
+      ),
+      getDocsPreferServer(
+        query(collection(db, 'schools', uid, 'subjects'), where('ownerId', '==', uid))
+      ),
+      getDocsPreferServer(
+        query(collection(db, 'schools', uid, 'schedules'), where('ownerId', '==', uid))
+      ),
+      getDocsPreferServer(
+        query(
+          collection(db, 'schools', uid, 'subjectAssignments'),
+          where('ownerId', '==', uid)
+        )
+      ),
+      getDocsPreferServer(
+        query(collection(db, 'schools', uid, 'subjectRecords'), where('ownerId', '==', uid))
+      ),
+      getDocsPreferServer(
+        query(collection(db, 'schools', uid, 'accounts'), where('ownerId', '==', uid))
+      ),
+      getDocsPreferServer(
+        query(
+          collection(db, 'schools', uid, 'lateCorrectionRequests'),
+          where('ownerId', '==', uid)
+        )
+      ),
+    ]);
+
+    recordFirestoreOps({
+      reads:
+        1 +
+        Math.max(1, studentsSnap.size) +
+        Math.max(1, recordsSnap.size) +
+        Math.max(1, subjectsSnap.size) +
+        Math.max(1, schedulesSnap.size) +
+        Math.max(1, assignmentsSnap.size) +
+        Math.max(1, subjectRecordsSnap.size) +
+        Math.max(1, accountsSnap.size) +
+        Math.max(1, lateRequestsSnap.size),
+    });
+
+    const settings = parentSnap.exists()
+      ? extractSchoolSettingsFromDoc(parentSnap.data(), fallbackSettings)
+      : fallbackSettings;
+
+    const students: Student[] = studentsSnap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          nis: String(data.nis || ''),
+          nama: String(data.nama || ''),
+          kelas: String(data.kelas || ''),
+          gender: data.gender === 'P' ? ('P' as const) : ('L' as const),
+          no_wa_ortu: String(data.no_wa_ortu || ''),
+          tahun_ajaran: String(data.tahun_ajaran || ''),
+        };
+      })
+      .sort(
+        (a, b) =>
+          (b.tahun_ajaran || '').localeCompare(a.tahun_ajaran || '') ||
+          a.nis.localeCompare(b.nis, 'id')
+      );
+
+    const records: AttendanceRecord[] = recordsSnap.docs
+      .map((d) => {
+        const data = d.data();
+        const earlyReason =
+          typeof data.alasan_pulang_cepat === 'string' &&
+          data.alasan_pulang_cepat.trim()
+            ? data.alasan_pulang_cepat.trim()
+            : undefined;
+        return {
+          id: String(data.id || d.id),
+          tanggal: String(data.tanggal || ''),
+          nis: String(data.nis || ''),
+          nama: String(data.nama || ''),
+          kelas: String(data.kelas || ''),
+          jam_masuk: String(data.jam_masuk || '-'),
+          jam_pulang: String(data.jam_pulang || '-'),
+          ...(earlyReason ? { alasan_pulang_cepat: earlyReason } : {}),
+          status: normalizeAttendanceStatus(data.status) ?? 'Hadir',
+          keterangan:
+            typeof data.keterangan === 'string' && data.keterangan
+              ? data.keterangan
+              : undefined,
+          tahun_ajaran: String(data.tahun_ajaran || ''),
+        };
+      })
+      .sort((a, b) => {
+        const dateCmp = b.tanggal.localeCompare(a.tanggal);
+        if (dateCmp !== 0) return dateCmp;
+        return (b.jam_masuk || '').localeCompare(a.jam_masuk || '');
+      });
+
+    const masterSubjects: MasterSubject[] = subjectsSnap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          id: String(data.id || d.id),
+          kode: String(data.kode || ''),
+          nama: String(data.nama || ''),
+          deskripsi:
+            typeof data.deskripsi === 'string' && data.deskripsi
+              ? data.deskripsi
+              : undefined,
+        };
+      })
+      .sort((a, b) => a.nama.localeCompare(b.nama, 'id'));
+
+    const teacherSchedules: TeacherSchedule[] = schedulesSnap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: String(data.id || d.id),
+        hari: data.hari as DayOfWeek,
+        teacher_user_id: String(data.teacher_user_id || ''),
+        teacher_name: String(data.teacher_name || ''),
+        kelas: String(data.kelas || ''),
+        mata_pelajaran: String(data.mata_pelajaran || ''),
+        jam_mulai: String(data.jam_mulai || '07:00'),
+        jam_selesai: String(data.jam_selesai || '08:30'),
+        tahun_ajaran: String(data.tahun_ajaran || ''),
+        semester: data.semester as SemesterKind,
+      };
+    });
+
+    const subjectAssignments: SubjectAssignment[] = assignmentsSnap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: String(data.id || d.id),
+        teacher_user_id: String(data.teacher_user_id || ''),
+        teacher_name: String(data.teacher_name || ''),
+        kelas: String(data.kelas || ''),
+        mata_pelajaran: String(data.mata_pelajaran || ''),
+        hari: data.hari ? (data.hari as DayOfWeek) : undefined,
+        jam_mulai: data.jam_mulai ? String(data.jam_mulai) : undefined,
+        jam_selesai: data.jam_selesai ? String(data.jam_selesai) : undefined,
+        tahun_ajaran: String(data.tahun_ajaran || ''),
+        semester: data.semester as SemesterKind,
+        source: data.source as SubjectAssignment['source'],
+      };
+    });
+
+    const subjectRecords: SubjectAttendanceRecord[] = subjectRecordsSnap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          id: String(data.id || d.id),
+          assignment_id: String(data.assignment_id || ''),
+          tanggal: String(data.tanggal || ''),
+          kelas: String(data.kelas || ''),
+          mata_pelajaran: String(data.mata_pelajaran || ''),
+          teacher_user_id: String(data.teacher_user_id || ''),
+          teacher_name: String(data.teacher_name || ''),
+          nis: String(data.nis || ''),
+          nama: String(data.nama || ''),
+          jam_masuk: String(data.jam_masuk || '-'),
+          status: normalizeAttendanceStatus(data.status) ?? 'Hadir',
+          keterangan:
+            typeof data.keterangan === 'string' && data.keterangan
+              ? data.keterangan
+              : undefined,
+          tahun_ajaran: String(data.tahun_ajaran || ''),
+        };
+      })
+      .sort((a, b) => b.tanggal.localeCompare(a.tanggal));
+
+    const accounts: UserAccount[] = accountsSnap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: String(data.id || d.id),
+        username: String(data.username || ''),
+        password: String(data.password || ''),
+        nama: String(data.nama || ''),
+        nip: typeof data.nip === 'string' && data.nip ? data.nip : undefined,
+        role: data.role as UserAccount['role'],
+        jabatan: String(data.jabatan || ''),
+        kelas_binaan:
+          typeof data.kelas_binaan === 'string' && data.kelas_binaan
+            ? data.kelas_binaan
+            : undefined,
+        foto_profil:
+          typeof data.foto_profil === 'string' && data.foto_profil
+            ? data.foto_profil
+            : undefined,
+      };
+    });
+
+    const lateCorrectionRequests: LateCorrectionRequest[] = lateRequestsSnap.docs
+      .map((d) => {
+        const data = d.data();
+        const status: LateCorrectionRequest['status'] =
+          data.status === 'approved' || data.status === 'rejected'
+            ? data.status
+            : 'pending';
+        return {
+          id: String(data.id || d.id),
+          tanggal: String(data.tanggal || ''),
+          nis: String(data.nis || ''),
+          nama: String(data.nama || ''),
+          kelas: String(data.kelas || ''),
+          jam_masuk_asal: String(data.jam_masuk_asal || '-'),
+          alasan: String(data.alasan || ''),
+          requested_by_user_id: String(data.requested_by_user_id || ''),
+          requested_by_name: String(data.requested_by_name || 'Wali Kelas'),
+          requested_at: String(data.requested_at || ''),
+          status,
+          resolved_by_name:
+            typeof data.resolved_by_name === 'string' && data.resolved_by_name
+              ? data.resolved_by_name
+              : undefined,
+          resolved_at:
+            typeof data.resolved_at === 'string' && data.resolved_at
+              ? data.resolved_at
+              : undefined,
+          catatan_admin:
+            typeof data.catatan_admin === 'string' && data.catatan_admin
+              ? data.catatan_admin
+              : undefined,
+          tahun_ajaran: String(data.tahun_ajaran || ''),
+        };
+      })
+      .sort((a, b) => b.requested_at.localeCompare(a.requested_at));
+
+    return {
+      settings,
+      students,
+      records,
+      masterSubjects,
+      teacherSchedules,
+      subjectAssignments,
+      subjectRecords,
+      accounts,
+      lateCorrectionRequests,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, `schools/${uid}`);
+  }
 }
 
 // =============================================================================

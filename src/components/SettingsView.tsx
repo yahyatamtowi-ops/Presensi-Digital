@@ -74,10 +74,6 @@ import type {
   ClearStorageScope,
   ExternalStorageSnapshot,
 } from '../utils/storageHealth';
-import {
-  buildFirebaseAuthorizedDomainsUrl,
-  type FirebaseAuthErrorDetail,
-} from '../utils/firebaseAuthErrors';
 import type { FonnteConfig, FonnteStatusResponse } from '../utils/fonntePacing';
 import type { FonnteClientRole } from '../utils/fonnteClient';
 import type { StudentAcademicYearSummary } from '../utils/studentArchive';
@@ -91,11 +87,9 @@ interface CloudSyncSettingsProps {
   displayName: string | null;
   lastSyncedAt: string | null;
   quota: FirestoreQuotaSnapshot;
-  authError?: FirebaseAuthErrorDetail | null;
-  onDismissAuthError?: () => void;
   onResetLocalQuota: () => void;
   onConnect: () => Promise<void>;
-  onDisconnect: () => Promise<void>;
+  onPullFromCloud?: () => Promise<void>;
   onPushLocalToCloud: () => Promise<void>;
 }
 
@@ -548,8 +542,6 @@ export function SettingsView({
   const [showDeviceStorageInfo, setShowDeviceStorageInfo] = useState(false);
   const [showLocalStorageInfo, setShowLocalStorageInfo] = useState(false);
   const [showCloudStorageInfo, setShowCloudStorageInfo] = useState(false);
-  const [showFirebaseDomainInfo, setShowFirebaseDomainInfo] = useState(false);
-  const [copiedFirebaseDomain, setCopiedFirebaseDomain] = useState(false);
   const [confirmClearStorageScope, setConfirmClearStorageScope] =
     useState<ClearStorageScope | null>(null);
   const [clearingStorage, setClearingStorage] = useState(false);
@@ -975,7 +967,10 @@ export function SettingsView({
               {activeSubMenu === 'koneksi' && (
                 <div className="space-y-4 sm:space-y-5">
                   {cloudSync && (
-                    <section className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 shadow-[0_1px_3px_rgba(15,23,42,0.04)] space-y-3.5">
+                    <section
+                      data-testid="settings-firebase-cloud-card"
+                      className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 shadow-[0_1px_3px_rgba(15,23,42,0.04)] space-y-3.5"
+                    >
                       <div className="space-y-1.5">
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                           <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -983,197 +978,30 @@ export function SettingsView({
                               <Cloud className="h-4 w-4" aria-hidden="true" />
                             </div>
                             <h2 className="text-sm sm:text-base font-semibold text-slate-900 leading-snug min-w-0 flex-1">
-                              <span>Sinkronisasi Cloud Lintas Perangkat (Firebase)</span>
-                              <button
-                                type="button"
-                                data-testid="btn-info-firebase-domain"
-                                aria-label="Informasi domain resmi Firebase Auth"
-                                aria-expanded={showFirebaseDomainInfo}
-                                title="Klik untuk melihat domain aplikasi & panduan Authorized Domains Firebase"
-                                onClick={() => setShowFirebaseDomainInfo((v) => !v)}
-                                className={`h-6 w-6 rounded-full inline-flex items-center justify-center align-middle ml-1.5 transition-colors ${
-                                  showFirebaseDomainInfo
-                                    ? 'bg-indigo-600 text-white'
-                                    : 'bg-slate-100 text-slate-500 hover:bg-indigo-50 hover:text-indigo-600'
-                                }`}
-                              >
-                                <Info className="h-3.5 w-3.5" aria-hidden="true" />
-                              </button>
+                              Sinkronisasi Cloud Lintas Perangkat (Firebase)
                             </h2>
                           </div>
                           <span
+                            data-testid="settings-firebase-status-badge"
                             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border whitespace-nowrap shrink-0 self-start sm:self-auto ${
                               cloudSync.connected
                                 ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                : 'bg-slate-50 text-slate-600 border-slate-200'
+                                : 'bg-indigo-50 text-indigo-700 border-indigo-200'
                             }`}
                           >
                             <span
                               className={`h-2 w-2 rounded-full ${
-                                cloudSync.connected ? 'bg-emerald-500' : 'bg-slate-400'
+                                cloudSync.connected ? 'bg-emerald-500' : 'bg-indigo-500 animate-pulse'
                               }`}
                               aria-hidden="true"
                             />
-                            {cloudSync.connected ? 'Terhubung Otomatis' : 'Menghubungkan...'}
+                            {cloudSync.connected ? 'Terhubung Otomatis' : 'Menghubungkan Otomatis...'}
                           </span>
                         </div>
                         <p className="text-xs text-slate-500 leading-relaxed">
-                          Terhubung otomatis ke Cloud Firebase sekolah tanpa perlu login akun Google. Seluruh perangkat tersinkron secara real-time.
+                          Terhubung otomatis ke Cloud Firebase sekolah tanpa login akun Google. Setiap perangkat yang membuka link aplikasi langsung membaca dan menyinkronkan data secara real-time.
                         </p>
                       </div>
-
-                      {showFirebaseDomainInfo && (
-                        <div
-                          data-testid="info-panel-firebase-domain"
-                          className="rounded-xl bg-indigo-50/70 border border-indigo-200/80 p-3.5 text-xs text-indigo-950 space-y-2"
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <p className="font-semibold text-indigo-900">
-                              Domain Aplikasi &amp; Authorized Domains Firebase
-                            </p>
-                            <button
-                              type="button"
-                              aria-label="Tutup informasi domain Firebase"
-                              onClick={() => setShowFirebaseDomainInfo(false)}
-                              className="text-indigo-500 hover:text-indigo-700 p-0.5 rounded"
-                            >
-                              <X className="h-3.5 w-3.5" aria-hidden="true" />
-                            </button>
-                          </div>
-                          <p className="text-indigo-900/90 leading-relaxed">
-                            Jika membuka aplikasi dari alamat domain baru atau kustom dan muncul{' '}
-                            <code className="font-mono font-semibold">auth/unauthorized-domain</code>,
-                            tambahkan domain aktif di bawah ini ke menu{' '}
-                            <strong>Firebase Console → Authentication → Settings → Authorized domains</strong>.
-                          </p>
-                          <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                            <code className="px-2.5 py-1.5 rounded-lg bg-white border border-indigo-200 font-mono text-[11px] font-semibold text-slate-900">
-                              {typeof window !== 'undefined' ? window.location.hostname : 'localhost'}
-                            </code>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                try {
-                                  const host =
-                                    typeof window !== 'undefined'
-                                      ? window.location.hostname
-                                      : 'localhost';
-                                  await navigator.clipboard.writeText(host);
-                                  setCopiedFirebaseDomain(true);
-                                  window.setTimeout(() => setCopiedFirebaseDomain(false), 2000);
-                                } catch {
-                                  // ignore clipboard failure
-                                }
-                              }}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-indigo-200 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 transition-colors"
-                            >
-                              {copiedFirebaseDomain ? (
-                                <>
-                                  <Check className="h-3 w-3" aria-hidden="true" />
-                                  <span>Tersalin</span>
-                                </>
-                              ) : (
-                                <>
-                                  <Copy className="h-3 w-3" aria-hidden="true" />
-                                  <span>Salin Domain</span>
-                                </>
-                              )}
-                            </button>
-                            <a
-                              href={buildFirebaseAuthorizedDomainsUrl(firebaseConfig.projectId)}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600 text-white text-[11px] font-semibold hover:bg-indigo-700 transition-colors"
-                            >
-                              <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                              <span>Buka Authorized Domains</span>
-                            </a>
-                          </div>
-                        </div>
-                      )}
-
-                      {cloudSync.authError && !cloudSync.connected && (
-                        <div
-                          data-testid="firebase-auth-error-panel"
-                          className="rounded-xl bg-amber-50 border border-amber-200 p-4 space-y-2.5"
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="flex items-start gap-2.5 min-w-0">
-                              <AlertTriangle
-                                className="h-4 w-4 text-amber-600 shrink-0 mt-0.5"
-                                aria-hidden="true"
-                              />
-                              <div className="min-w-0">
-                                <p className="text-xs font-bold text-amber-900">
-                                  {cloudSync.authError.title}{' '}
-                                  <span className="font-mono font-normal text-[11px] text-amber-700">
-                                    ({cloudSync.authError.code})
-                                  </span>
-                                </p>
-                                <p className="text-xs text-amber-800 mt-0.5 leading-relaxed">
-                                  {cloudSync.authError.description}
-                                </p>
-                              </div>
-                            </div>
-                            {cloudSync.onDismissAuthError && (
-                              <button
-                                type="button"
-                                aria-label="Tutup peringatan login Firebase"
-                                onClick={cloudSync.onDismissAuthError}
-                                className="text-amber-600 hover:text-amber-800 p-0.5 rounded shrink-0"
-                              >
-                                <X className="h-4 w-4" aria-hidden="true" />
-                              </button>
-                            )}
-                          </div>
-                          {cloudSync.authError.isUnauthorizedDomain && (
-                            <div className="flex flex-wrap items-center gap-2 pl-6">
-                              <code className="px-2.5 py-1 rounded-lg bg-white border border-amber-200 font-mono text-[11px] font-semibold text-slate-900">
-                                {cloudSync.authError.hostname}
-                              </code>
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  try {
-                                    await navigator.clipboard.writeText(
-                                      cloudSync.authError?.hostname || ''
-                                    );
-                                    setCopiedFirebaseDomain(true);
-                                    window.setTimeout(
-                                      () => setCopiedFirebaseDomain(false),
-                                      2000
-                                    );
-                                  } catch {
-                                    // ignore
-                                  }
-                                }}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-amber-300 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 transition-colors"
-                              >
-                                {copiedFirebaseDomain ? (
-                                  <>
-                                    <Check className="h-3 w-3" aria-hidden="true" />
-                                    <span>Tersalin</span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <Copy className="h-3 w-3" aria-hidden="true" />
-                                    <span>Salin Domain</span>
-                                  </>
-                                )}
-                              </button>
-                              <a
-                                href={cloudSync.authError.consoleAuthorizedDomainsUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-600 text-white text-[11px] font-semibold hover:bg-amber-700 transition-colors"
-                              >
-                                <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                                <span>Tambahkan di Firebase Console</span>
-                              </a>
-                            </div>
-                          )}
-                        </div>
-                      )}
 
                       {cloudSync.connected ? (
                         <div className="rounded-xl bg-emerald-50/70 border border-emerald-200/80 p-3.5 sm:p-4 flex flex-col gap-3">
@@ -1182,39 +1010,58 @@ export function SettingsView({
                               {cloudSync.displayName || 'Sinkronisasi Otomatis Sekolah (Firebase Cloud)'}
                             </p>
                             <p className="text-xs font-medium text-emerald-700 mt-0.5">
-                              {cloudSync.email || 'Terhubung otomatis tanpa login Google'}
+                              {cloudSync.email || 'Terhubung otomatis ke server sekolah tanpa login akun Google'}
                             </p>
                             {cloudSync.lastSyncedAt && (
                               <p className="text-[11px] text-emerald-700/85 mt-1 leading-relaxed">
-                                Pembaruan terakhir pukul {cloudSync.lastSyncedAt} · Seluruh data siswa, presensi, jadwal, pengaturan &amp; akun tersinkron otomatis.
+                                Pembaruan terakhir pukul {cloudSync.lastSyncedAt} · Seluruh data siswa, presensi, jadwal, pengaturan &amp; akun tersinkron otomatis lintas perangkat.
                               </p>
                             )}
                           </div>
                           <div className="flex flex-wrap items-center gap-2">
+                            {cloudSync.onPullFromCloud && (
+                              <button
+                                type="button"
+                                data-testid="btn-pull-from-cloud"
+                                disabled={cloudSync.syncing}
+                                onClick={() => void cloudSync.onPullFromCloud?.()}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 disabled:opacity-50 transition-colors whitespace-nowrap"
+                              >
+                                <RefreshCw
+                                  className={`h-3.5 w-3.5 ${cloudSync.syncing ? 'animate-spin' : ''}`}
+                                  aria-hidden="true"
+                                />
+                                <span>
+                                  {cloudSync.syncing ? 'Memuat Data Cloud...' : 'Tarik Data Terbaru dari Cloud'}
+                                </span>
+                              </button>
+                            )}
                             <button
                               type="button"
+                              data-testid="btn-push-local-to-cloud"
                               disabled={cloudSync.syncing}
                               onClick={() => void cloudSync.onPushLocalToCloud()}
                               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-emerald-300 bg-white text-xs font-semibold text-emerald-800 hover:bg-emerald-50 disabled:opacity-50 transition-colors whitespace-nowrap"
                             >
                               <UploadCloud className="h-3.5 w-3.5" aria-hidden="true" />
-                              <span>{cloudSync.syncing ? 'Menyinkronkan...' : 'Sinkronkan Ulang ke Cloud'}</span>
+                              <span>{cloudSync.syncing ? 'Menyinkronkan...' : 'Kirim Ulang Data Lokal ke Cloud'}</span>
                             </button>
                           </div>
                         </div>
                       ) : (
                         <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3.5 sm:p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
                           <p className="text-xs text-slate-600 leading-relaxed flex-1 min-w-0">
-                            Menghubungkan otomatis ke Cloud Firebase sekolah tanpa login Google. Jika koneksi internet sempat terputus, klik tombol di samping untuk menyambungkan ulang.
+                            Sedang menyambungkan otomatis ke Cloud Firebase sekolah tanpa login akun Google. Jika jaringan sempat terputus, klik tombol di samping untuk menyegarkan koneksi.
                           </p>
                           <button
                             type="button"
+                            data-testid="btn-reconnect-cloud"
                             disabled={cloudSync.syncing}
                             onClick={() => void cloudSync.onConnect()}
                             className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 disabled:opacity-50 transition-colors shrink-0 self-start xl:self-auto whitespace-nowrap"
                           >
                             <Cloud className="h-4 w-4" aria-hidden="true" />
-                            <span>{cloudSync.syncing ? 'Menghubungkan...' : 'Hubungkan Ulang Cloud'}</span>
+                            <span>{cloudSync.syncing ? 'Menghubungkan...' : 'Segarkan Koneksi Cloud'}</span>
                           </button>
                         </div>
                       )}
