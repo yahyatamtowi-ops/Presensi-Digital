@@ -773,7 +773,7 @@ export function LayoutShell({
         </div>
 
         {/* Page Viewport */}
-        <main className="flex-1 px-4 sm:px-6 lg:px-8 py-5 sm:py-6 pb-10 lg:pb-8 max-w-7xl w-full mx-auto">
+        <main className="flex-1 pl-3.5 pr-11 sm:pl-6 sm:pr-14 lg:pl-8 lg:pr-14 py-5 sm:py-6 pb-20 lg:pb-16 max-w-7xl w-full mx-auto">
           {currentRole === 'master_admin' && storageAlerts.length > 0 && (
             <AdminStorageAlertBanner
               alerts={storageAlerts}
@@ -795,16 +795,17 @@ export function LayoutShell({
         </main>
       </div>
 
-      {/* Auto Scroll-to-Top Button (Bottom Right) */}
+      {/* Auto Scroll-to-Top Button (Dedicated Right Gutter, Elevated & Compact) */}
       {showScrollTop && (
         <button
           type="button"
+          data-testid="btn-scroll-to-top"
           onClick={handleScrollToTop}
           aria-label="Gulir ke atas"
           title="Gulir ke atas"
-          className="fixed bottom-5 right-4 lg:bottom-6 lg:right-6 z-30 h-11 w-11 rounded-2xl bg-indigo-600 text-white shadow-lg shadow-indigo-600/25 hover:bg-indigo-700 active:scale-95 transition-all flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2"
+          className="fixed bottom-16 right-1.5 sm:bottom-20 sm:right-2 lg:bottom-20 lg:right-2.5 z-30 h-8 w-8 sm:h-9 sm:w-9 rounded-xl bg-indigo-600/95 text-white border border-white/25 shadow-md shadow-indigo-600/25 hover:bg-indigo-700 active:scale-95 transition-all flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2"
         >
-          <ArrowUp className="h-5 w-5" aria-hidden="true" />
+          <ArrowUp className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
         </button>
       )}
 
@@ -812,8 +813,8 @@ export function LayoutShell({
       {toasts.length > 0 && (
         <div
           aria-live="polite"
-          className={`fixed right-4 z-50 flex flex-col gap-2 w-[calc(100%-2rem)] max-w-sm pointer-events-none ${
-            showScrollTop ? 'bottom-20' : 'bottom-5'
+          className={`fixed right-3 sm:right-4 z-50 flex flex-col gap-2 w-[calc(100%-1.5rem)] sm:w-[calc(100%-2rem)] max-w-sm pointer-events-none ${
+            showScrollTop ? 'bottom-28 sm:bottom-32' : 'bottom-5'
           }`}
         >
           {toasts.map((toast) => {
