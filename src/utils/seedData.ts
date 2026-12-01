@@ -20,6 +20,10 @@ export const SEED_SETTINGS: SchoolSettings = {
   tema: 'indigo',
   script_url: '',
   logo_sekolah: DEFAULT_SCHOOL_LOGO,
+  logo_provinsi: '',
+  kop_baris_1: 'PEMERINTAH PROVINSI RIAU',
+  kop_baris_2: 'DINAS PENDIDIKAN',
+  kop_baris_3: DEFAULT_SCHOOL_NAME.toUpperCase(),
 };
 
 export const SEED_STUDENTS: Student[] = [

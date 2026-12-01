@@ -54,6 +54,10 @@ describe('Firestore Payload Sanitization & Blueprint Compliance', () => {
       ttd_kepala_sekolah: 'data:image/png;base64,abc',
       cap_sekolah: 'data:image/png;base64,def',
       logo_sekolah: 'data:image/png;base64,ghi',
+      logo_provinsi: 'data:image/png;base64,prov',
+      kop_baris_1: 'PEMERINTAH PROVINSI RIAU',
+      kop_baris_2: 'DINAS PENDIDIKAN',
+      kop_baris_3: 'SMA NEGERI 1 NUSANTARA',
       batas_jam_masuk: '7:15',
       mode_presensi: 'masuk_pulang',
       jam_pulang_standar: '15:00',
@@ -66,6 +70,10 @@ describe('Firestore Payload Sanitization & Blueprint Compliance', () => {
     const created = buildSchoolConfigCreatePayload('uid_123', settings, 'TS');
     assert.equal(created.ownerId, 'uid_123');
     assert.equal(created.batas_jam_masuk, '07:15');
+    assert.equal(created.logo_provinsi, 'data:image/png;base64,prov');
+    assert.equal(created.kop_baris_1, 'PEMERINTAH PROVINSI RIAU');
+    assert.equal(created.kop_baris_2, 'DINAS PENDIDIKAN');
+    assert.equal(created.kop_baris_3, 'SMA NEGERI 1 NUSANTARA');
     assert.equal(created.script_url, ''); // Rejects non-https URL
     assert.equal(created.createdAt, 'TS');
     assert.equal(created.updatedAt, 'TS');
@@ -76,6 +84,8 @@ describe('Firestore Payload Sanitization & Blueprint Compliance', () => {
     );
     assert.equal('ownerId' in updated, false);
     assert.equal('createdAt' in updated, false);
+    assert.equal(updated.logo_provinsi, 'data:image/png;base64,prov');
+    assert.equal(updated.kop_baris_1, 'PEMERINTAH PROVINSI RIAU');
     assert.equal(updated.script_url, 'https://script.google.com/macros/s/abc/exec');
   });
 
@@ -101,7 +111,7 @@ describe('Firestore Payload Sanitization & Blueprint Compliance', () => {
     assert.equal(payload.status, 'Hadir');
   });
 
-  it('sanitizes student payload and extracts settings cleanly', () => {
+  it('sanitizes student payload including foto_siswa and extracts settings cleanly', () => {
     const payload = buildStudentPayload(
       'uid_123',
       {
@@ -111,11 +121,13 @@ describe('Firestore Payload Sanitization & Blueprint Compliance', () => {
         gender: 'L',
         no_wa_ortu: '628123456789',
         tahun_ajaran: '2026/2027',
+        foto_siswa: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==',
       },
       'TS'
     );
     assert.equal(payload.ownerId, 'uid_123');
     assert.equal(payload.gender, 'L');
+    assert.equal(payload.foto_siswa, 'data:image/jpeg;base64,/9j/4AAQSkZJRg==');
     assert.equal(sanitizeOptionalHttpsUrl('http://insecure.example'), '');
     assert.equal(
       sanitizeOptionalHttpsUrl('https://script.google.com/exec'),
@@ -125,6 +137,10 @@ describe('Firestore Payload Sanitization & Blueprint Compliance', () => {
     const extracted = extractSchoolSettingsFromDoc(
       {
         nama_sekolah: 'SMA Cloud Sync',
+        logo_provinsi: 'data:image/png;base64,provlogo',
+        kop_baris_1: 'PEMERINTAH PROVINSI JAWA BARAT',
+        kop_baris_2: 'DINAS PENDIDIKAN',
+        kop_baris_3: 'SMA CLOUD SYNC',
         mode_presensi: 'masuk_pulang',
         jam_pulang_standar: '14:30',
         semester: 'genap',
@@ -142,6 +158,10 @@ describe('Firestore Payload Sanitization & Blueprint Compliance', () => {
       }
     );
     assert.equal(extracted.nama_sekolah, 'SMA Cloud Sync');
+    assert.equal(extracted.logo_provinsi, 'data:image/png;base64,provlogo');
+    assert.equal(extracted.kop_baris_1, 'PEMERINTAH PROVINSI JAWA BARAT');
+    assert.equal(extracted.kop_baris_2, 'DINAS PENDIDIKAN');
+    assert.equal(extracted.kop_baris_3, 'SMA CLOUD SYNC');
     assert.equal(extracted.mode_presensi, 'masuk_pulang');
     assert.equal(extracted.jam_pulang_standar, '14:30');
     assert.equal(extracted.semester, 'genap');

@@ -89,14 +89,14 @@ test('ECard layout metrics enforce exact KTP ISO/IEC 7810 ID-1 size (85.6mm x 54
   assert.ok(measure(longFit.text, longFit.fontSize) <= 46.9);
 
   // UI helper scales down for long names
-  assert.equal(getECardNameFontSizeClass('Budi', 'batch'), 'text-[13px]');
+  assert.equal(getECardNameFontSizeClass('Budi', 'batch'), 'text-[12.5px]');
   assert.equal(
     getECardNameFontSizeClass('Muhammad Fathurrahman Al-Farizi Ramadhan', 'batch'),
-    'text-[8.5px] tracking-tight'
+    'text-[9.5px]'
   );
   assert.equal(
     getECardNameFontSizeClass('Muhammad Fathurrahman Al-Farizi Ramadhan', 'single'),
-    'text-[10.5px]'
+    'text-[11.5px]'
   );
 });
 
@@ -399,10 +399,12 @@ test('buildLetterheadExcelSheet renders Kop Surat, uppercase document title, met
     defval: '',
   });
 
-  assert.equal(aoa[0][0], 'SMA NEGERI 1 KABUN');
-  assert.ok(String(aoa[1][0]).includes('PRESENSI DIGITAL'));
-  assert.ok(String(aoa[1][0]).includes('2025/2026'));
-  assert.ok(String(aoa[2][0]).includes('═'));
+  assert.equal(aoa[0][0], 'PEMERINTAH PROVINSI RIAU');
+  assert.equal(aoa[1][0], 'DINAS PENDIDIKAN');
+  assert.equal(aoa[2][0], 'SMA NEGERI 1 KABUN');
+  assert.ok(String(aoa[3][0]).includes('PRESENSI DIGITAL'));
+  assert.ok(String(aoa[3][0]).includes('2025/2026'));
+  assert.ok(String(aoa[4][0]).includes('═'));
   assert.equal(aoa[meta.titleRowIndex][0], 'REKAPITULASI PRESENSI SISWA (BULANAN)');
   assert.equal(aoa[meta.titleRowIndex + 1][0], 'Periode: November 2026 · Kelas: X IPA 1');
   assert.equal(aoa[meta.titleRowIndex + 2][0], 'Dicetak pada: 22 November 2026');

@@ -56,6 +56,7 @@ export function canAccessTab(role: UserRole | null, tab: TabId): boolean {
   if (role === 'kepala_sekolah') {
     return (
       tab === 'dashboard' ||
+      tab === 'kehadiran_guru' ||
       tab === 'siswa' ||
       tab === 'rekap' ||
       tab === 'analisis' ||
@@ -65,7 +66,7 @@ export function canAccessTab(role: UserRole | null, tab: TabId): boolean {
   if (tab === 'scan') return true;
   if (!role) return false;
   if (role === 'master_admin') return tab !== 'daftar_pelajaran';
-  if (tab === 'jadwal' || tab === 'pengaturan_jadwal') return false;
+  if (tab === 'jadwal' || tab === 'pengaturan_jadwal' || tab === 'kehadiran_guru') return false;
   if (role === 'wali_kelas') {
     return (
       tab === 'dashboard' ||

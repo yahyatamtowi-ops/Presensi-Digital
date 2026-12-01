@@ -187,6 +187,12 @@ export function parseAndValidateBackupJson(
     tema: normalizeThemeId(rawSettings.tema, 'indigo'),
     script_url: rawSettings.script_url || '',
     logo_sekolah: rawSettings.logo_sekolah || '',
+    logo_provinsi: rawSettings.logo_provinsi || '',
+    kop_baris_1: rawSettings.kop_baris_1 ?? SEED_SETTINGS.kop_baris_1,
+    kop_baris_2: rawSettings.kop_baris_2 ?? SEED_SETTINGS.kop_baris_2,
+    kop_baris_3:
+      rawSettings.kop_baris_3 ??
+      (rawSettings.nama_sekolah?.trim() || SEED_SETTINGS.nama_sekolah).toUpperCase(),
   };
 
   const rawDefaultId =

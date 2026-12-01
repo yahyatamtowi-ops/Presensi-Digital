@@ -17,6 +17,9 @@ import {
   Layers,
   Archive,
   CopyPlus,
+  ImagePlus,
+  Camera,
+  UserRound,
 } from 'lucide-react';
 import type { Gender, SchoolSettings, Student } from '../types';
 import {
@@ -24,14 +27,19 @@ import {
   parseStudentsFile,
   type ParsedStudentImportResult,
 } from '../utils/importExport';
-import { generateECardsPdf, getECardNameFontSizeClass } from '../utils/ecardPdf';
+import { generateECardsPdf } from '../utils/ecardPdf';
 import { isSameClassName, resolveItemAcademicYear } from '../utils/attendanceLogic';
 import {
   getStudentYearKey,
   type StudentAcademicYearSummary,
 } from '../utils/studentArchive';
-import { DEFAULT_SCHOOL_LOGO } from '../utils/seedData';
+import {
+  MAX_STUDENT_PHOTO_KB,
+  processStudentPhotoFile,
+} from '../utils/studentPhoto';
 import { PdfPreviewModal } from './PdfPreviewModal';
+import { ECardPreviewCard } from './ECardPreviewCard';
+import { BulkPhotoUploadModal } from './BulkPhotoUploadModal';
 
 interface StudentsViewProps {
   students: Student[];
@@ -54,6 +62,9 @@ interface StudentsViewProps {
     updated: Student,
     originalTahunAjaran?: string
   ) => { ok: boolean; error?: string };
+  onBulkUpdateStudentPhotos?: (
+    updates: Array<{ nis: string; tahun_ajaran?: string; foto_siswa: string }>
+  ) => void;
   onDeleteStudent: (nis: string, tahunAjaran?: string) => void;
   onBulkDeleteStudents: (
     targets: Array<{ nis: string; tahun_ajaran?: string }>
@@ -81,6 +92,7 @@ export function StudentsView({
   onAddStudent,
   onBulkImportStudents,
   onUpdateStudent,
+  onBulkUpdateStudentPhotos,
   onDeleteStudent,
   onBulkDeleteStudents,
 }: StudentsViewProps) {
@@ -98,6 +110,11 @@ export function StudentsView({
   const [editingOriginalYear, setEditingOriginalYear] = useState<string | undefined>(undefined);
   const [formData, setFormData] = useState<Student>(EMPTY_FORM);
   const [formError, setFormError] = useState<string | null>(null);
+  const [photoUploadError, setPhotoUploadError] = useState<string | null>(null);
+  const [processingPhoto, setProcessingPhoto] = useState(false);
+
+  // Collective Photo Upload Modal
+  const [bulkPhotoModalOpen, setBulkPhotoModalOpen] = useState(false);
 
   // Delete Modals
   const [deleteTarget, setDeleteTarget] = useState<Student | null>(null);
@@ -245,17 +262,41 @@ export function StudentsView({
   function openAddModal() {
     setEditingOriginalNis(null);
     setEditingOriginalYear(undefined);
-    setFormData({ ...EMPTY_FORM, kelas: assignedClass || '' });
+    setFormData({ ...EMPTY_FORM, kelas: assignedClass || '', foto_siswa: '' });
     setFormError(null);
+    setPhotoUploadError(null);
     setFormModalOpen(true);
   }
 
   function openEditModal(student: Student) {
     setEditingOriginalNis(student.nis);
     setEditingOriginalYear(resolveItemAcademicYear(student.tahun_ajaran, settings.tahun_ajaran));
-    setFormData({ ...student, kelas: assignedClass || student.kelas });
+    setFormData({
+      ...student,
+      kelas: assignedClass || student.kelas,
+      foto_siswa: student.foto_siswa || '',
+    });
     setFormError(null);
+    setPhotoUploadError(null);
     setFormModalOpen(true);
+  }
+
+  async function handleStudentPhotoChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setPhotoUploadError(null);
+    setProcessingPhoto(true);
+    try {
+      const dataUrl = await processStudentPhotoFile(file);
+      setFormData((prev) => ({ ...prev, foto_siswa: dataUrl }));
+    } catch (err) {
+      setPhotoUploadError(
+        err instanceof Error ? err.message : 'Gagal memuat foto siswa.'
+      );
+    } finally {
+      setProcessingPhoto(false);
+    }
   }
 
   function handleSubmitForm(e: React.FormEvent) {
@@ -266,6 +307,7 @@ export function StudentsView({
       kelas: (assignedClass || formData.kelas).trim(),
       gender: formData.gender,
       no_wa_ortu: formData.no_wa_ortu.trim(),
+      ...(formData.foto_siswa ? { foto_siswa: formData.foto_siswa } : {}),
       ...(editingOriginalYear ? { tahun_ajaran: editingOriginalYear } : {}),
     };
 
@@ -394,9 +436,13 @@ export function StudentsView({
   return (
     <div className="space-y-4">
       {/* Toolbar */}
-      <section className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 shadow-[0_1px_3px_rgba(15,23,42,0.04)] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 flex-1">
-          <div className="relative flex-1 max-w-md">
+      <section
+        data-testid="students-toolbar"
+        className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 shadow-[0_1px_3px_rgba(15,23,42,0.04)] space-y-3"
+      >
+        {/* Row 1: Search & Filters (full-width proportional row) */}
+        <div className="flex flex-col md:flex-row items-stretch md:items-center gap-2.5">
+          <div className="relative flex-1 min-w-0">
             <Search
               className="h-4 w-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
               aria-hidden="true"
@@ -407,93 +453,123 @@ export function StudentsView({
               onChange={(e) => setSearchQuery(e.target.value)}
               aria-label="Cari siswa berdasarkan NISN atau nama"
               placeholder="Cari NISN atau nama siswa..."
-              className="w-full rounded-xl border border-slate-200 bg-slate-50/50 pl-10 pr-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+              className="w-full rounded-xl border border-slate-200 bg-slate-50/60 pl-10 pr-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
             />
           </div>
 
-          {assignedClass ? (
-            <div className="rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs sm:text-sm font-semibold text-indigo-700 whitespace-nowrap">
-              Kelas {assignedClass} ({students.length})
-            </div>
-          ) : (
-            <select
-              value={classFilter}
-              onChange={(e) => setClassFilter(e.target.value)}
-              aria-label="Filter berdasarkan kelas"
-              className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm text-slate-700 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
-            >
-              <option value="ALL">Semua Kelas ({students.length})</option>
-              {uniqueClasses.map((cls) => (
-                <option key={cls} value={cls}>
-                  {cls}
-                </option>
-              ))}
-            </select>
-          )}
-
-          {masterYearControl && (
-            <select
-              value={masterYearControl.selectedYear}
-              onChange={(e) => masterYearControl.onChangeYear(e.target.value)}
-              aria-label="Filter Tahun Ajaran di Data Siswa"
-              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
-            >
-              <option value="ACTIVE">TA Aktif ({settings.tahun_ajaran})</option>
-              {masterYearControl.availableYears
-                .filter((y) => y !== settings.tahun_ajaran)
-                .map((yr) => (
-                  <option key={yr} value={yr}>
-                    Arsip TA {yr}
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2.5 shrink-0">
+            {assignedClass ? (
+              <div className="rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2.5 text-xs sm:text-sm font-semibold text-indigo-700 whitespace-nowrap">
+                Kelas {assignedClass} ({students.length})
+              </div>
+            ) : (
+              <select
+                value={classFilter}
+                onChange={(e) => setClassFilter(e.target.value)}
+                aria-label="Filter berdasarkan kelas"
+                className="flex-1 sm:flex-none min-w-[168px] rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-700 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+              >
+                <option value="ALL">Semua Kelas ({students.length})</option>
+                {uniqueClasses.map((cls) => (
+                  <option key={cls} value={cls}>
+                    {cls}
                   </option>
                 ))}
-              <option value="ALL">Semua Tahun Ajaran</option>
-            </select>
-          )}
+              </select>
+            )}
+
+            {masterYearControl && (
+              <select
+                value={masterYearControl.selectedYear}
+                onChange={(e) => masterYearControl.onChangeYear(e.target.value)}
+                aria-label="Filter Tahun Ajaran di Data Siswa"
+                className="flex-1 sm:flex-none min-w-[172px] rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-700 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+              >
+                <option value="ACTIVE">TA Aktif ({settings.tahun_ajaran})</option>
+                {masterYearControl.availableYears
+                  .filter((y) => y !== settings.tahun_ajaran)
+                  .map((yr) => (
+                    <option key={yr} value={yr}>
+                      Arsip TA {yr}
+                    </option>
+                  ))}
+                <option value="ALL">Semua Tahun Ajaran</option>
+              </select>
+            )}
+          </div>
         </div>
 
+        {/* Row 2: Quiet Summary Metadata (Left) + Proportional Action Bar (Right) */}
         {(canEdit || canViewECard) && (
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {canEdit && (
-              <button
-                type="button"
-                onClick={() => {
-                  setImportResult(null);
-                  setImportFileName('');
-                  setImportError(null);
-                  setImportModalOpen(true);
-                }}
-                className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs sm:text-sm font-semibold hover:bg-slate-50 transition-colors whitespace-nowrap"
-              >
-                <FileSpreadsheet className="h-4 w-4 text-emerald-600 shrink-0" aria-hidden="true" />
-                <span>Import Excel/CSV</span>
-              </button>
-            )}
+          <div className="pt-3 border-t border-slate-100 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+            <p className="text-xs text-slate-500 font-medium tabular-nums whitespace-nowrap shrink-0">
+              <span>
+                {filteredStudents.length === students.length
+                  ? `${students.length} siswa`
+                  : `${filteredStudents.length} dari ${students.length} siswa`}
+              </span>
+              <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
+              <span>
+                {students.filter((s) => Boolean(s.foto_siswa)).length} foto E-Card
+              </span>
+            </p>
 
-            {canViewECard && (
-              <button
-                type="button"
-                onClick={() => {
-                  setBatchScope(selectedKeys.length > 0 ? 'selected' : 'class');
-                  setBatchModalOpen(true);
-                }}
-                disabled={students.length === 0}
-                className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-700 text-xs sm:text-sm font-semibold hover:bg-indigo-100 disabled:opacity-50 transition-colors whitespace-nowrap"
-              >
-                <Layers className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>Cetak E-Card Massal</span>
-              </button>
-            )}
+            <div className="flex flex-wrap lg:flex-nowrap items-center gap-2 shrink-0">
+              {canEdit && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setImportResult(null);
+                    setImportFileName('');
+                    setImportError(null);
+                    setImportModalOpen(true);
+                  }}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs xl:text-[13px] font-semibold hover:bg-slate-50 transition-colors whitespace-nowrap"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5 xl:h-4 xl:w-4 text-emerald-600 shrink-0" aria-hidden="true" />
+                  <span>Import Excel/CSV</span>
+                </button>
+              )}
 
-            {canEdit && (
-              <button
-                type="button"
-                onClick={openAddModal}
-                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600 text-white text-xs sm:text-sm font-semibold hover:bg-indigo-700 transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
-              >
-                <Plus className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>Tambah Siswa</span>
-              </button>
-            )}
+              {canEdit && onBulkUpdateStudentPhotos && (
+                <button
+                  type="button"
+                  data-testid="btn-open-bulk-photo-modal"
+                  disabled={students.length === 0}
+                  onClick={() => setBulkPhotoModalOpen(true)}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs xl:text-[13px] font-semibold hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap"
+                >
+                  <Camera className="h-3.5 w-3.5 xl:h-4 xl:w-4 text-indigo-600 shrink-0" aria-hidden="true" />
+                  <span>Upload Foto Kolektif</span>
+                </button>
+              )}
+
+              {canViewECard && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBatchScope(selectedKeys.length > 0 ? 'selected' : 'class');
+                    setBatchModalOpen(true);
+                  }}
+                  disabled={students.length === 0}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-700 text-xs xl:text-[13px] font-semibold hover:bg-indigo-100 disabled:opacity-50 transition-colors whitespace-nowrap"
+                >
+                  <Layers className="h-3.5 w-3.5 xl:h-4 xl:w-4 shrink-0" aria-hidden="true" />
+                  <span>Cetak E-Card Massal</span>
+                </button>
+              )}
+
+              {canEdit && (
+                <button
+                  type="button"
+                  onClick={openAddModal}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 text-white text-xs xl:text-[13px] font-semibold hover:bg-indigo-700 transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                >
+                  <Plus className="h-3.5 w-3.5 xl:h-4 xl:w-4 shrink-0" aria-hidden="true" />
+                  <span>Tambah Siswa</span>
+                </button>
+              )}
+            </div>
           </div>
         )}
       </section>
@@ -722,7 +798,23 @@ export function StudentsView({
                         {student.nis}
                       </td>
                       <td className="py-3 px-4 font-medium text-slate-900">
-                        {student.nama}
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="w-7 h-[42px] rounded-md border border-slate-200 bg-slate-100 overflow-hidden shrink-0 flex items-center justify-center">
+                            {student.foto_siswa ? (
+                              <img
+                                src={student.foto_siswa}
+                                alt={`Foto ${student.nama}`}
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <UserRound
+                                className="h-3.5 w-3.5 text-slate-400"
+                                aria-hidden="true"
+                              />
+                            )}
+                          </div>
+                          <span className="truncate">{student.nama}</span>
+                        </div>
                       </td>
                       <td className="py-3 px-4 text-slate-600 whitespace-nowrap">
                         {student.kelas}
@@ -924,6 +1016,76 @@ export function StudentsView({
                 />
               </div>
 
+              {/* Individual Student Photo Upload (2 x 3 cm, max 300 KB) */}
+              <div className="rounded-xl border border-slate-200/90 bg-slate-50/70 p-3.5 flex items-center gap-3.5">
+                <div className="w-14 h-[84px] rounded-lg border border-slate-200 bg-white overflow-hidden shrink-0 flex items-center justify-center shadow-xs">
+                  {formData.foto_siswa ? (
+                    <img
+                      data-testid="student-form-photo-preview"
+                      src={formData.foto_siswa}
+                      alt="Preview Foto Siswa 2x3"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <div className="flex flex-col items-center justify-center text-slate-400 gap-1">
+                      <UserRound className="h-6 w-6 text-slate-300" aria-hidden="true" />
+                      <span className="text-[9px] font-semibold uppercase">2×3 cm</span>
+                    </div>
+                  )}
+                </div>
+                <div className="flex-1 min-w-0 space-y-1.5">
+                  <div>
+                    <p className="text-xs font-semibold text-slate-900">
+                      Foto Siswa (2×3 cm)
+                    </p>
+                    <p className="text-[11px] text-slate-500 leading-snug">
+                      JPG, PNG, atau WEBP · Maks. {MAX_STUDENT_PHOTO_KB} KB. Otomatis menyesuaikan ukuran 2×3 cm di E-Card.
+                    </p>
+                  </div>
+                  {photoUploadError && (
+                    <p
+                      role="alert"
+                      data-testid="student-photo-error"
+                      className="text-[11px] font-medium text-rose-600"
+                    >
+                      {photoUploadError}
+                    </p>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer">
+                      <ImagePlus className="h-3.5 w-3.5 text-indigo-600" aria-hidden="true" />
+                      <span>
+                        {processingPhoto
+                          ? 'Memproses...'
+                          : formData.foto_siswa
+                            ? 'Ganti Foto'
+                            : 'Upload Foto'}
+                      </span>
+                      <input
+                        data-testid="student-form-photo-input"
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        onChange={handleStudentPhotoChange}
+                        className="sr-only"
+                      />
+                    </label>
+                    {formData.foto_siswa && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPhotoUploadError(null);
+                          setFormData((prev) => ({ ...prev, foto_siswa: '' }));
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 bg-white text-xs font-medium text-rose-600 hover:bg-rose-50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Hapus</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
               <div className="pt-2 flex items-center justify-end gap-2.5">
                 <button
                   type="button"
@@ -934,7 +1096,8 @@ export function StudentsView({
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700"
+                  disabled={processingPhoto}
+                  className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700 disabled:opacity-50"
                 >
                   {editingOriginalNis ? 'Simpan Perubahan' : 'Simpan Siswa'}
                 </button>
@@ -1286,133 +1449,16 @@ export function StudentsView({
               </button>
             </div>
 
-            <div className="p-6 flex flex-col items-center gap-4 bg-slate-50/60">
-              <div
-                data-testid="single-ecard-card"
-                className="ecard-print-area ecard-ktp-card w-full max-w-[428px] aspect-[85.6/54] rounded-2xl overflow-hidden border border-slate-200 bg-white shadow-md flex flex-col"
-              >
-                <div className="bg-indigo-600 px-4 py-2.5 text-white flex items-center gap-3 shrink-0">
-                  <div className="h-9 w-9 rounded-lg bg-white p-1 shrink-0 flex items-center justify-center">
-                    <img
-                      src={settings.logo_sekolah || DEFAULT_SCHOOL_LOGO}
-                      alt={`Logo ${settings.nama_sekolah}`}
-                      className="h-full w-full object-contain"
-                    />
-                  </div>
-                  <div className="min-w-0">
-                    <p className="text-[9.5px] font-medium uppercase tracking-wide text-indigo-100 leading-none">
-                      Kartu Tanda Siswa Elektronik
-                    </p>
-                    <p className="text-sm font-bold tracking-tight mt-0.5 truncate">
-                      {settings.nama_sekolah}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="px-4 py-3 flex items-center justify-between gap-3.5 flex-1 min-h-0">
-                  {/* Left Column: Student Info + Principal TTD/Cap/Name/NIP below Siswa Putra/Putri */}
-                  <div className="flex-1 min-w-0 h-full flex flex-col justify-between text-left">
-                    <div className="space-y-0.5 min-w-0">
-                      <p
-                        data-testid="ecard-single-student-name"
-                        title={ecardStudent.nama}
-                        className={`${getECardNameFontSizeClass(
-                          ecardStudent.nama,
-                          'single'
-                        )} font-bold text-slate-900 leading-tight whitespace-nowrap truncate`}
-                      >
-                        {ecardStudent.nama}
-                      </p>
-                      <div className="space-y-0.5 text-xs text-slate-500">
-                        <p className="leading-tight">
-                          NISN{' '}
-                          <span className="font-mono tabular-nums font-semibold text-slate-800 ml-1">
-                            {ecardStudent.nis}
-                          </span>
-                        </p>
-                        <p className="leading-tight">
-                          Kelas{' '}
-                          <span className="font-semibold text-slate-800 ml-1">
-                            {ecardStudent.kelas}
-                          </span>
-                        </p>
-                        <p className="text-[11px] text-slate-500 leading-tight">
-                          {ecardStudent.gender === 'L' ? 'Siswa Putra' : 'Siswa Putri'}
-                        </p>
-                      </div>
-                    </div>
-
-                    {(settings.nama_kepala_sekolah?.trim() ||
-                      settings.nip_kepala_sekolah?.trim() ||
-                      settings.ttd_kepala_sekolah ||
-                      settings.cap_sekolah) && (
-                      <div
-                        data-testid="single-ecard-principal-block"
-                        className="pt-1.5 border-t border-slate-100 text-left"
-                      >
-                        <p className="text-[9px] font-medium text-slate-500 leading-none">
-                          Kepala Sekolah
-                        </p>
-                        <div className="relative h-9 w-36 flex items-center my-0.5">
-                          {settings.cap_sekolah && (
-                            <img
-                              src={settings.cap_sekolah}
-                              alt="Cap Sekolah"
-                              className={`h-9 w-9 object-contain pointer-events-none select-none ${
-                                settings.ttd_kepala_sekolah
-                                  ? 'absolute left-0 opacity-90'
-                                  : ''
-                              }`}
-                            />
-                          )}
-                          {settings.ttd_kepala_sekolah && (
-                            <img
-                              src={settings.ttd_kepala_sekolah}
-                              alt="TTD Kepala Sekolah"
-                              className={`relative z-10 max-h-8 max-w-[104px] object-contain pointer-events-none select-none ${
-                                settings.cap_sekolah ? 'ml-4' : ''
-                              }`}
-                            />
-                          )}
-                        </div>
-                        {settings.nama_kepala_sekolah?.trim() && (
-                          <p className="text-[10px] font-bold text-slate-900 leading-tight underline decoration-slate-400 underline-offset-2 whitespace-nowrap truncate">
-                            {settings.nama_kepala_sekolah.trim()}
-                          </p>
-                        )}
-                        {settings.nip_kepala_sekolah?.trim() && (
-                          <p className="text-[9px] font-mono text-slate-600 leading-tight mt-0.5 whitespace-nowrap truncate">
-                            NIP. {settings.nip_kepala_sekolah.trim()}
-                          </p>
-                        )}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Right Column: Full-size QR Code */}
-                  <div className="flex flex-col items-center shrink-0">
-                    <div className="p-1.5 rounded-xl border border-slate-200 bg-white">
-                      {qrDataUrl ? (
-                        <img
-                          src={qrDataUrl}
-                          alt={`QR Code NISN ${ecardStudent.nis}`}
-                          className="h-[118px] w-[118px] object-contain"
-                        />
-                      ) : (
-                        <div className="h-[118px] w-[118px] flex items-center justify-center text-xs text-slate-400">
-                          Membuat QR...
-                        </div>
-                      )}
-                    </div>
-                    <p className="text-[10px] font-mono font-semibold text-slate-600 mt-1">
-                      NISN: {ecardStudent.nis}
-                    </p>
-                  </div>
-                </div>
-              </div>
+            <div className="p-5 sm:p-6 flex flex-col items-center gap-4 bg-slate-50/60">
+              <ECardPreviewCard
+                student={ecardStudent}
+                settings={settings}
+                qrDataUrl={qrDataUrl}
+                variant="single"
+              />
 
               <p className="text-[11px] font-mono tabular-nums text-slate-500 text-center">
-                Ukuran KTP (ISO ID-1): 8,56 × 5,4 cm · Nama siswa 1 baris
+                Ukuran KTP (ISO ID-1): 8,56 × 5,4 cm · Foto 2 × 3 cm · Aksen Batik
               </p>
 
               <div className="w-full flex items-center gap-2.5">
@@ -1446,6 +1492,17 @@ export function StudentsView({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Collective Photo Upload Modal */}
+      {canEdit && onBulkUpdateStudentPhotos && (
+        <BulkPhotoUploadModal
+          open={bulkPhotoModalOpen}
+          students={students}
+          activeAcademicYear={settings.tahun_ajaran}
+          onClose={() => setBulkPhotoModalOpen(false)}
+          onSaveBatch={onBulkUpdateStudentPhotos}
+        />
       )}
 
       {/* Immediate PDF Preview Modal */}

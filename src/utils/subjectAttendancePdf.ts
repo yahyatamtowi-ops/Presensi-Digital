@@ -13,6 +13,7 @@ import {
   type PeriodSummaryRow,
 } from './attendanceLogic';
 import { getThemeAccentRgb, loadImageAsDataUrlAndDims } from './ecardPdf';
+import { drawOfficialPdfHeader } from './pdfLetterhead';
 import { RECAP_PDF_F4_CONFIG, type RecapPdfColumnSpec } from './recapPdf';
 import { DEFAULT_APP_NAME, DEFAULT_SCHOOL_LOGO } from './seedData';
 import {
@@ -116,10 +117,12 @@ export async function generateSubjectAttendancePdf(params: {
     format: [pageWidth, pageHeight],
   });
 
-  const [accentR, accentG, accentB] = getThemeAccentRgb(settings.tema);
-  const logoImg = await loadImageAsDataUrlAndDims(
-    settings.logo_sekolah || DEFAULT_SCHOOL_LOGO
-  );
+  const accent = getThemeAccentRgb(settings.tema);
+  const [accentR, accentG, accentB] = accent;
+  const [provinceLogo, schoolLogo] = await Promise.all([
+    loadImageAsDataUrlAndDims(settings.logo_provinsi),
+    loadImageAsDataUrlAndDims(settings.logo_sekolah || DEFAULT_SCHOOL_LOGO),
+  ]);
 
   const sortedStudents = [...classStudents].sort((a, b) => a.nama.localeCompare(b.nama));
   const recByNis = new Map<string, SubjectAttendanceRecord>();
@@ -136,53 +139,22 @@ export async function generateSubjectAttendancePdf(params: {
       : `Mulai ${assignment.jam_mulai}`
     : '-';
 
-  // Header Banner
-  doc.setFillColor(accentR, accentG, accentB);
-  doc.roundedRect(marginX, 12, contentWidth, 27, 2.5, 2.5, 'F');
-
-  let textX = marginX + 5;
-  let maxTextW = contentWidth - 10;
-  if (logoImg) {
-    doc.setFillColor(255, 255, 255);
-    doc.roundedRect(marginX + 4, 16.5, 18, 18, 2, 2, 'F');
-    doc.addImage(logoImg.dataUrl, logoImg.format, marginX + 5, 17.5, 16, 16);
-    textX = marginX + 26;
-    maxTextW = contentWidth - 31;
-  }
-
-  doc.setTextColor(241, 245, 249);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.2);
-  doc.text(
-    doc.splitTextToSize(settings.nama_sekolah.toUpperCase(), maxTextW)[0] || '',
-    textX,
-    18.5
-  );
-
-  doc.setTextColor(255, 255, 255);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(12);
-  doc.text('DAFTAR KEHADIRAN MATA PELAJARAN', textX, 24.8);
-
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.8);
-  doc.setTextColor(241, 245, 249);
-  doc.text(
-    doc.splitTextToSize(
-      `Tahun Ajaran ${assignment.tahun_ajaran || settings.tahun_ajaran} · Semester ${semesterLabel}`,
-      maxTextW
-    )[0] || '',
-    textX,
-    30.4
-  );
-  doc.text(
-    doc.splitTextToSize(`Hari / Tanggal: ${formattedDate}`, maxTextW)[0] || '',
-    textX,
-    34.8
-  );
+  // Official Dual-Logo 3-Line Kop Surat Header
+  let y = drawOfficialPdfHeader({
+    doc,
+    settings,
+    accent,
+    pageWidth,
+    marginX,
+    documentTitle: 'DAFTAR KEHADIRAN MATA PELAJARAN',
+    subtitleLines: [
+      `Tahun Ajaran ${assignment.tahun_ajaran || settings.tahun_ajaran} · Semester ${semesterLabel} · Hari / Tanggal: ${formattedDate}`,
+    ],
+    provinceLogo,
+    schoolLogo,
+  });
 
   // Subject Metadata Box
-  let y = 43;
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(226, 232, 240);
   doc.setLineWidth(0.25);
@@ -467,62 +439,30 @@ export async function generateMonthlyAnalyticsPdf(params: {
     format: [pageWidth, pageHeight],
   });
 
-  const [accentR, accentG, accentB] = getThemeAccentRgb(settings.tema);
-  const logoImg = await loadImageAsDataUrlAndDims(
-    settings.logo_sekolah || DEFAULT_SCHOOL_LOGO
-  );
+  const accent = getThemeAccentRgb(settings.tema);
+  const [accentR, accentG, accentB] = accent;
+  const [provinceLogo, schoolLogo] = await Promise.all([
+    loadImageAsDataUrlAndDims(settings.logo_provinsi),
+    loadImageAsDataUrlAndDims(settings.logo_sekolah || DEFAULT_SCHOOL_LOGO),
+  ]);
   const semesterLabel = formatSemesterLabel(settings.semester);
 
-  // Header Banner
-  doc.setFillColor(accentR, accentG, accentB);
-  doc.roundedRect(marginX, 12, contentWidth, 27, 2.5, 2.5, 'F');
-
-  let textX = marginX + 5;
-  let maxTextW = contentWidth - 10;
-  if (logoImg) {
-    doc.setFillColor(255, 255, 255);
-    doc.roundedRect(marginX + 4, 16.5, 18, 18, 2, 2, 'F');
-    doc.addImage(logoImg.dataUrl, logoImg.format, marginX + 5, 17.5, 16, 16);
-    textX = marginX + 26;
-    maxTextW = contentWidth - 31;
-  }
-
-  doc.setTextColor(241, 245, 249);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.2);
-  doc.text(
-    doc.splitTextToSize(settings.nama_sekolah.toUpperCase(), maxTextW)[0] || '',
-    textX,
-    18.5
-  );
-
-  doc.setTextColor(255, 255, 255);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11.6);
-  doc.text('ANALISIS KEHADIRAN SELURUH SISWA · BULANAN', textX, 24.8);
-
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.8);
-  doc.setTextColor(241, 245, 249);
-  doc.text(
-    doc.splitTextToSize(
-      `Periode: ${monthLabel}   ·   Kelas: ${classLabel}`,
-      maxTextW
-    )[0] || '',
-    textX,
-    30.4
-  );
-  doc.text(
-    doc.splitTextToSize(
-      `Tahun Ajaran: ${academicYearLabel} · Semester ${semesterLabel} · Hari Aktif: ${overview.activeDays} hari`,
-      maxTextW
-    )[0] || '',
-    textX,
-    34.8
-  );
+  // Official Dual-Logo 3-Line Kop Surat Header
+  let y = drawOfficialPdfHeader({
+    doc,
+    settings,
+    accent,
+    pageWidth,
+    marginX,
+    documentTitle: 'ANALISIS KEHADIRAN SELURUH SISWA · BULANAN',
+    subtitleLines: [
+      `Periode: ${monthLabel}   ·   Kelas: ${classLabel}   ·   Tahun Ajaran: ${academicYearLabel} · Semester ${semesterLabel} · Hari Aktif: ${overview.activeDays} hari`,
+    ],
+    provinceLogo,
+    schoolLogo,
+  });
 
   // KPI Strip
-  let y = 43;
   const kpis = [
     { label: 'Total Siswa', value: String(rows.length), color: [15, 23, 42] as [number, number, number] },
     { label: 'Skor Kehadiran', value: `${overview.skorKehadiranPct ?? overview.kehadiranPct}%`, color: [accentR, accentG, accentB] as [number, number, number] },

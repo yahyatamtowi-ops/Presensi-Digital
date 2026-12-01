@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import type { DayOfWeek, SchoolSettings, TimetableConfig } from '../types';
 import { getThemeAccentRgb, loadImageAsDataUrlAndDims } from './ecardPdf';
+import { drawOfficialPdfHeader } from './pdfLetterhead';
 import { DEFAULT_APP_NAME, DEFAULT_SCHOOL_LOGO } from './seedData';
 import { formatSemesterLabel } from './subjectAttendance';
 import {
@@ -101,10 +102,12 @@ export async function generateTimetableMatrixPdf(params: {
     format: [widthMm, heightMm],
   });
 
-  const [accentR, accentG, accentB] = getThemeAccentRgb(settings.tema);
-  const logoImg = await loadImageAsDataUrlAndDims(
-    settings.logo_sekolah || DEFAULT_SCHOOL_LOGO
-  );
+  const accent = getThemeAccentRgb(settings.tema);
+  const [accentR, accentG, accentB] = accent;
+  const [provinceLogo, schoolLogo] = await Promise.all([
+    loadImageAsDataUrlAndDims(settings.logo_provinsi),
+    loadImageAsDataUrlAndDims(settings.logo_sekolah || DEFAULT_SCHOOL_LOGO),
+  ]);
   const semesterLabel = formatSemesterLabel(config.semester);
   const dayModeLabel =
     config.jumlah_hari === 6 ? '6 Hari (Senin–Sabtu)' : '5 Hari (Senin–Jumat)';
@@ -112,50 +115,23 @@ export async function generateTimetableMatrixPdf(params: {
   const classGroups = chunkTimetableClasses(activeClasses);
 
   function drawHeaderBanner(groupIdx: number, totalGroups: number): number {
-    const bannerH = 24;
-    doc.setFillColor(accentR, accentG, accentB);
-    doc.roundedRect(marginX, marginTop, contentWidth, bannerH, 2.2, 2.2, 'F');
-
-    let textX = marginX + 5;
-    let maxTextW = contentWidth - 10;
-    if (logoImg) {
-      doc.setFillColor(255, 255, 255);
-      doc.roundedRect(marginX + 4, marginTop + 3.5, 17, 17, 2, 2, 'F');
-      doc.addImage(logoImg.dataUrl, logoImg.format, marginX + 5, marginTop + 4.5, 15, 15);
-      textX = marginX + 25;
-      maxTextW = contentWidth - 30;
-    }
-
-    doc.setTextColor(241, 245, 249);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.2);
-    doc.text(
-      doc.splitTextToSize(settings.nama_sekolah.toUpperCase(), maxTextW)[0] || '',
-      textX,
-      marginTop + 6.5
-    );
-
-    doc.setTextColor(255, 255, 255);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(12);
     const groupNote =
       totalGroups > 1 ? ` · BAGIAN ${groupIdx + 1}/${totalGroups}` : '';
-    doc.text(`JADWAL MATA PELAJARAN${groupNote}`, textX, marginTop + 13);
-
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.8);
-    doc.setTextColor(241, 245, 249);
     const filterInfo = filterDayLabel ? ` · Filter: ${filterDayLabel}` : '';
-    doc.text(
-      doc.splitTextToSize(
+    return drawOfficialPdfHeader({
+      doc,
+      settings,
+      accent,
+      pageWidth: widthMm,
+      marginX,
+      documentTitle: `JADWAL MATA PELAJARAN${groupNote}`,
+      subtitleLines: [
         `Tahun Ajaran ${config.tahun_ajaran} · Semester ${semesterLabel} · ${dayModeLabel} · ${config.durasi_jp_menit} Menit/JP · Mulai ${config.jam_mulai_sekolah}${filterInfo}`,
-        maxTextW
-      )[0] || '',
-      textX,
-      marginTop + 19.2
-    );
-
-    return marginTop + bannerH + 4;
+      ],
+      provinceLogo,
+      schoolLogo,
+      compact: true,
+    });
   }
 
   function drawTableHeader(cols: TimetablePdfColumnSpec[], startY: number): number {

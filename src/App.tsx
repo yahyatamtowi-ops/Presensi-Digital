@@ -231,6 +231,7 @@ import { ProfilePhotoSettingsView } from './components/ProfilePhotoSettingsView'
 import { ScheduleManagementView } from './components/ScheduleManagementView';
 import { TimetableMatrixView } from './components/TimetableMatrixView';
 import { TeacherLessonListView } from './components/TeacherLessonListView';
+import { TeacherPresenceMonitorView } from './components/TeacherPresenceMonitorView';
 import { AnalyticsView } from './components/AnalyticsView';
 import { SettingsView, type SettingsSubMenuId } from './components/SettingsView';
 import {
@@ -248,6 +249,7 @@ import { formatBytesReadable } from './utils/firestoreUsage';
 const TAB_LABELS: Record<TabId, string> = {
   scan: 'Scan QR',
   dashboard: 'Dashboard',
+  kehadiran_guru: 'Kehadiran Guru',
   siswa: 'Data Siswa & E-Card',
   rekap: 'Rekap & Export',
   mapel: 'Presensi Mata Pelajaran',
@@ -1412,6 +1414,22 @@ export default function App() {
               logo_sekolah: remote.settings.logo_sekolah?.trim()
                 ? remote.settings.logo_sekolah.trim()
                 : prev.logo_sekolah,
+              logo_provinsi:
+                remote.settings.logo_provinsi !== undefined
+                  ? String(remote.settings.logo_provinsi).trim() || prev.logo_provinsi
+                  : prev.logo_provinsi,
+              kop_baris_1:
+                remote.settings.kop_baris_1 !== undefined
+                  ? String(remote.settings.kop_baris_1).trim() || prev.kop_baris_1
+                  : prev.kop_baris_1,
+              kop_baris_2:
+                remote.settings.kop_baris_2 !== undefined
+                  ? String(remote.settings.kop_baris_2).trim() || prev.kop_baris_2
+                  : prev.kop_baris_2,
+              kop_baris_3:
+                remote.settings.kop_baris_3 !== undefined
+                  ? String(remote.settings.kop_baris_3).trim() || prev.kop_baris_3
+                  : prev.kop_baris_3,
               script_url: trimmed,
             };
             const unchanged =
@@ -1427,6 +1445,10 @@ export default function App() {
               (merged.semester || 'ganjil') === (prev.semester || 'ganjil') &&
               merged.tema === prev.tema &&
               (merged.logo_sekolah || '') === (prev.logo_sekolah || '') &&
+              (merged.logo_provinsi || '') === (prev.logo_provinsi || '') &&
+              (merged.kop_baris_1 || '') === (prev.kop_baris_1 || '') &&
+              (merged.kop_baris_2 || '') === (prev.kop_baris_2 || '') &&
+              (merged.kop_baris_3 || '') === (prev.kop_baris_3 || '') &&
               merged.script_url === prev.script_url;
             if (unchanged) {
               return prev;
@@ -3002,6 +3024,50 @@ export default function App() {
     runCloudWrite((uid) => bulkUpsertStudentsToCloud(uid, tagged));
   }
 
+  function handleBulkUpdateStudentPhotos(
+    updates: Array<{ nis: string; tahun_ajaran?: string; foto_siswa: string }>
+  ) {
+    if (!canEditStudents(session?.role ?? null)) return;
+    if (updates.length === 0) return;
+
+    const photoMap = new Map<string, string>();
+    for (const u of updates) {
+      const yr = resolveItemAcademicYear(u.tahun_ajaran, settings.tahun_ajaran);
+      photoMap.set(`${yr}|${u.nis.trim().toLowerCase()}`, u.foto_siswa);
+    }
+
+    const updatedStudents: Student[] = [];
+    const nextStudents = students.map((s) => {
+      const yr = resolveItemAcademicYear(s.tahun_ajaran, settings.tahun_ajaran);
+      const key = `${yr}|${s.nis.trim().toLowerCase()}`;
+      const nextPhoto = photoMap.get(key);
+      if (nextPhoto === undefined) return s;
+      const merged: Student = {
+        ...s,
+        tahun_ajaran: yr,
+        foto_siswa: nextPhoto,
+      };
+      updatedStudents.push(merged);
+      return merged;
+    });
+
+    if (updatedStudents.length === 0) return;
+
+    latestDataRef.current.students = nextStudents;
+    latestFullSnapshotRef.current.students = nextStudents;
+    lastLocalStudentsSaveAtRef.current = Date.now();
+    setStudents(nextStudents);
+    saveLocalStudents(nextStudents);
+
+    pushToast({
+      type: 'success',
+      title: 'Foto Siswa Kolektif Tersimpan',
+      description: `${updatedStudents.length} foto siswa (2×3 cm) berhasil diperbarui dan disinkronkan.`,
+    });
+
+    runCloudWrite((uid) => bulkUpsertStudentsToCloud(uid, updatedStudents));
+  }
+
   function handleUpdateStudent(
     originalNis: string,
     updated: Student,
@@ -3809,6 +3875,10 @@ export default function App() {
           semester: normalizeSemester(newSettings.semester, 'ganjil'),
           tema: newSettings.tema,
           logo_sekolah: newSettings.logo_sekolah || '',
+          logo_provinsi: newSettings.logo_provinsi || '',
+          kop_baris_1: newSettings.kop_baris_1 || '',
+          kop_baris_2: newSettings.kop_baris_2 || '',
+          kop_baris_3: newSettings.kop_baris_3 || '',
           show_creator_credit: newSettings.show_creator_credit !== false,
           accounts: latestFullSnapshotRef.current.accounts,
         },
@@ -5370,6 +5440,7 @@ export default function App() {
             onAddStudent={handleAddStudent}
             onBulkImportStudents={handleBulkImportStudents}
             onUpdateStudent={handleUpdateStudent}
+            onBulkUpdateStudentPhotos={handleBulkUpdateStudentPhotos}
             onDeleteStudent={handleDeleteStudent}
             onBulkDeleteStudents={handleBulkDeleteStudents}
           />
@@ -5465,6 +5536,36 @@ export default function App() {
                 )
               }
               onOpenSubjectAttendance={() => setActiveTab('mapel')}
+            />
+          )}
+
+        {effectiveTab === 'kehadiran_guru' &&
+          session &&
+          (session.role === 'kepala_sekolah' || session.role === 'master_admin') && (
+            <TeacherPresenceMonitorView
+              settings={settings}
+              accounts={accounts}
+              students={activeYearStudents}
+              schedules={teacherSchedules}
+              subjectRecords={subjectRecords}
+              activeTimetableConfig={
+                timetableConfigs[
+                  getTimetableConfigKey(
+                    settings.tahun_ajaran,
+                    normalizeSemester(settings.semester, 'ganjil')
+                  )
+                ] ??
+                hydrateTimetableCellsFromSchedules(
+                  createDefaultTimetableConfig(
+                    settings.tahun_ajaran,
+                    normalizeSemester(settings.semester, 'ganjil'),
+                    settings.batas_jam_masuk || '07:15'
+                  ),
+                  teacherSchedules,
+                  true,
+                  availableClasses
+                )
+              }
             />
           )}
 

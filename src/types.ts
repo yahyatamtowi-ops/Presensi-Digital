@@ -44,6 +44,7 @@ export interface Student {
   gender: Gender;
   no_wa_ortu: string;
   tahun_ajaran?: string;
+  foto_siswa?: string; // Data URL (2x3 portrait, maks. 300 KB)
 }
 
 export interface AttendanceRecord {
@@ -93,7 +94,11 @@ export interface SchoolSettings {
   semester?: SemesterKind; // 'ganjil' | 'genap'
   tema: AppThemeId;
   script_url: string;
-  logo_sekolah?: string; // Data URL (PNG/JPG/SVG)
+  logo_sekolah?: string; // Data URL (PNG/JPG/SVG) — posisi sudut kanan kop
+  logo_provinsi?: string; // Data URL (PNG/JPG/SVG) — posisi sudut kiri kop
+  kop_baris_1?: string; // Baris 1 Kop Surat/E-Card (cth: PEMERINTAH PROVINSI RIAU)
+  kop_baris_2?: string; // Baris 2 Kop Surat/E-Card (cth: DINAS PENDIDIKAN)
+  kop_baris_3?: string; // Baris 3 Kop Surat/E-Card (cth: SMA NEGERI 1 KABUN)
   no_wa_admin?: string; // Nomor WhatsApp Master Admin untuk notifikasi permohonan koreksi presensi
   show_creator_credit?: boolean; // Tampilkan "Application Created By: Tamtowi Yahya" di bagian bawah Menu Bar (default true)
 }
@@ -198,6 +203,7 @@ export type ConnectionStatus = 'connected' | 'offline' | 'syncing' | 'error';
 
 export type TabId =
   | 'dashboard'
+  | 'kehadiran_guru'
   | 'scan'
   | 'siswa'
   | 'rekap'

@@ -26,6 +26,7 @@ import {
   WifiOff,
   Bell,
   User,
+  UserCheck,
 } from 'lucide-react';
 import type {
   AuthSession,
@@ -82,6 +83,7 @@ const NAV_ITEMS: Array<{
 }> = [
   { id: 'scan', label: 'Scan QR', shortLabel: 'Scan', Icon: QrCode },
   { id: 'dashboard', label: 'Dashboard', shortLabel: 'Beranda', Icon: LayoutDashboard },
+  { id: 'kehadiran_guru', label: 'Kehadiran Guru', shortLabel: 'Guru', Icon: UserCheck },
   { id: 'siswa', label: 'Data Siswa', shortLabel: 'Siswa', Icon: Users },
   { id: 'rekap', label: 'Rekap & Export', shortLabel: 'Rekap', Icon: ClipboardList },
   {
@@ -114,6 +116,10 @@ const TAB_TITLES: Record<TabId, { title: string; subtitle: string }> = {
   dashboard: {
     title: 'Ringkasan Presensi',
     subtitle: 'Pantau kehadiran harian dan aktivitas scan kartu siswa',
+  },
+  kehadiran_guru: {
+    title: 'Pantauan Kehadiran Guru & Kelas Kosong',
+    subtitle: 'Pantau pelaksanaan presensi siswa oleh guru di setiap jam pelajaran secara langsung',
   },
   scan: {
     title: 'Pemindai Kartu Siswa',

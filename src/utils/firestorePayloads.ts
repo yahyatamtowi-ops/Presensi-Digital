@@ -134,6 +134,10 @@ export function buildSchoolConfigCreatePayload<T>(
     ttd_kepala_sekolah: sanitizeDataUrl(settings.ttd_kepala_sekolah, 150000),
     cap_sekolah: sanitizeDataUrl(settings.cap_sekolah, 150000),
     logo_sekolah: sanitizeDataUrl(settings.logo_sekolah, 150000),
+    logo_provinsi: sanitizeDataUrl(settings.logo_provinsi, 150000),
+    kop_baris_1: clampString(settings.kop_baris_1, 160),
+    kop_baris_2: clampString(settings.kop_baris_2, 160),
+    kop_baris_3: clampString(settings.kop_baris_3, 200),
     batas_jam_masuk: normalizeTimeHHMM(settings.batas_jam_masuk, '07:15'),
     mode_presensi: normalizeScheduleMode(settings.mode_presensi, 'masuk_saja'),
     jam_pulang_standar: normalizeTimeHHMM(settings.jam_pulang_standar, '15:00'),
@@ -159,6 +163,10 @@ export function buildSchoolConfigUpdatePayload<T>(
     ttd_kepala_sekolah: sanitizeDataUrl(settings.ttd_kepala_sekolah, 150000),
     cap_sekolah: sanitizeDataUrl(settings.cap_sekolah, 150000),
     logo_sekolah: sanitizeDataUrl(settings.logo_sekolah, 150000),
+    logo_provinsi: sanitizeDataUrl(settings.logo_provinsi, 150000),
+    kop_baris_1: clampString(settings.kop_baris_1, 160),
+    kop_baris_2: clampString(settings.kop_baris_2, 160),
+    kop_baris_3: clampString(settings.kop_baris_3, 200),
     batas_jam_masuk: normalizeTimeHHMM(settings.batas_jam_masuk, '07:15'),
     mode_presensi: normalizeScheduleMode(settings.mode_presensi, 'masuk_saja'),
     jam_pulang_standar: normalizeTimeHHMM(settings.jam_pulang_standar, '15:00'),
@@ -178,6 +186,7 @@ export function buildStudentPayload<T>(
   timestampValue: T
 ) {
   const yr = clampString(resolveItemAcademicYear(student.tahun_ajaran), 32, '2026/2027');
+  const foto = sanitizeDataUrl(student.foto_siswa, 420000);
   return {
     ownerId,
     nis: clampString(student.nis, 64, '0'),
@@ -186,6 +195,7 @@ export function buildStudentPayload<T>(
     gender: student.gender === 'P' ? ('P' as const) : ('L' as const),
     no_wa_ortu: clampString(student.no_wa_ortu, 32),
     tahun_ajaran: yr.length >= 4 ? yr : '2026/2027',
+    foto_siswa: foto,
     updatedAt: timestampValue,
   };
 }
@@ -384,6 +394,22 @@ export function extractSchoolSettingsFromDoc(
       typeof data.logo_sekolah === 'string'
         ? data.logo_sekolah
         : fallback.logo_sekolah || '',
+    logo_provinsi:
+      typeof data.logo_provinsi === 'string'
+        ? data.logo_provinsi
+        : fallback.logo_provinsi || '',
+    kop_baris_1:
+      typeof data.kop_baris_1 === 'string'
+        ? data.kop_baris_1
+        : fallback.kop_baris_1 || '',
+    kop_baris_2:
+      typeof data.kop_baris_2 === 'string'
+        ? data.kop_baris_2
+        : fallback.kop_baris_2 || '',
+    kop_baris_3:
+      typeof data.kop_baris_3 === 'string'
+        ? data.kop_baris_3
+        : fallback.kop_baris_3 || '',
     batas_jam_masuk:
       typeof data.batas_jam_masuk === 'string'
         ? normalizeTimeHHMM(data.batas_jam_masuk, fallback.batas_jam_masuk)

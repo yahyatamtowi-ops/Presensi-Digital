@@ -2,6 +2,7 @@ import { jsPDF } from 'jspdf';
 import type { RecapPeriodType, SchoolSettings } from '../types';
 import type { DailyRecapRow, PeriodSummaryRow } from './attendanceLogic';
 import { getThemeAccentRgb, loadImageAsDataUrlAndDims } from './ecardPdf';
+import { drawOfficialPdfHeader } from './pdfLetterhead';
 import { DEFAULT_SCHOOL_LOGO } from './seedData';
 
 export const RECAP_PDF_F4_CONFIG = {
@@ -105,53 +106,31 @@ export async function generateRecapPdf(
     format: [pageWidth, pageHeight],
   });
 
-  const [accentR, accentG, accentB] = getThemeAccentRgb(settings.tema);
+  const accent = getThemeAccentRgb(settings.tema);
+  const [accentR, accentG, accentB] = accent;
 
-  const logoImg = await loadImageAsDataUrlAndDims(
-    settings.logo_sekolah || DEFAULT_SCHOOL_LOGO
-  );
+  const [provinceLogo, schoolLogo] = await Promise.all([
+    loadImageAsDataUrlAndDims(settings.logo_provinsi),
+    loadImageAsDataUrlAndDims(settings.logo_sekolah || DEFAULT_SCHOOL_LOGO),
+  ]);
 
-  function drawHeader() {
-    doc.setFillColor(accentR, accentG, accentB);
-    doc.roundedRect(marginX, 12, contentWidth, 26, 2.5, 2.5, 'F');
-
-    let textX = marginX + 5;
-    let maxTextW = contentWidth - 10;
-    if (logoImg) {
-      doc.setFillColor(255, 255, 255);
-      doc.roundedRect(marginX + 4, 16, 18, 18, 2, 2, 'F');
-      doc.addImage(logoImg.dataUrl, logoImg.format, marginX + 5, 17, 16, 16);
-      textX = marginX + 26;
-      maxTextW = contentWidth - 31;
-    }
-
-    doc.setTextColor(241, 245, 249);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.2);
-    const schoolTitle = doc.splitTextToSize(settings.nama_sekolah.toUpperCase(), maxTextW)[0] || '';
-    doc.text(schoolTitle, textX, 18.5);
-
-    doc.setTextColor(255, 255, 255);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(12.2);
-    const mainTitle = doc.splitTextToSize(periodTitle.toUpperCase(), maxTextW)[0] || '';
-    doc.text(mainTitle, textX, 24.8);
-
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.8);
-    doc.setTextColor(241, 245, 249);
-    const metaLine1 = `Periode: ${periodSubtitle}`;
-    const metaLine2 = `Kelas: ${classLabel}   ·   Tahun Ajaran: ${academicYearLabel}`;
-    const combinedMeta = `${metaLine1}   ·   ${metaLine2}`;
-    if (doc.getTextWidth(combinedMeta) <= maxTextW) {
-      doc.text(combinedMeta, textX, 31.2);
-    } else {
-      doc.text(doc.splitTextToSize(metaLine1, maxTextW)[0] || metaLine1, textX, 30.2);
-      doc.text(doc.splitTextToSize(metaLine2, maxTextW)[0] || metaLine2, textX, 34.4);
-    }
+  function drawHeader(): number {
+    return drawOfficialPdfHeader({
+      doc,
+      settings,
+      accent,
+      pageWidth,
+      marginX,
+      documentTitle: periodTitle,
+      subtitleLines: [
+        `Periode: ${periodSubtitle}   ·   Kelas: ${classLabel}   ·   Tahun Ajaran: ${academicYearLabel}`,
+      ],
+      provinceLogo,
+      schoolLogo,
+    });
   }
 
-  drawHeader();
+  const headerEndY = drawHeader();
 
   // Summary counters
   let totalHadir = 0;
@@ -181,7 +160,7 @@ export async function generateRecapPdf(
   }
 
   // Proportional KPI summary boxes spanning full 187mm width
-  let cursorY = 42;
+  let cursorY = headerEndY;
   const kpiItems: Array<{ label: string; value: number; rgb: [number, number, number] }> =
     period === 'harian'
       ? [

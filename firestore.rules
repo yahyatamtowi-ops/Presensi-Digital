@@ -114,7 +114,8 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'ownerId', 'nama_sekolah', 'nama_kepala_sekolah', 'nip_kepala_sekolah',
-          'ttd_kepala_sekolah', 'cap_sekolah', 'logo_sekolah', 'batas_jam_masuk',
+          'ttd_kepala_sekolah', 'cap_sekolah', 'logo_sekolah', 'logo_provinsi',
+          'kop_baris_1', 'kop_baris_2', 'kop_baris_3', 'batas_jam_masuk',
           'mode_presensi', 'jam_pulang_standar', 'tahun_ajaran', 'semester',
           'tema', 'script_url', 'no_wa_admin', 'show_creator_credit', 'createdAt', 'updatedAt'
         ]) &&
@@ -126,6 +127,10 @@ service cloud.firestore {
         isValidString(data.ttd_kepala_sekolah, 0, 150000) &&
         isValidString(data.cap_sekolah, 0, 150000) &&
         isValidString(data.logo_sekolah, 0, 150000) &&
+        (!('logo_provinsi' in data) || isValidString(data.logo_provinsi, 0, 150000)) &&
+        (!('kop_baris_1' in data) || isValidString(data.kop_baris_1, 0, 160)) &&
+        (!('kop_baris_2' in data) || isValidString(data.kop_baris_2, 0, 160)) &&
+        (!('kop_baris_3' in data) || isValidString(data.kop_baris_3, 0, 200)) &&
         isValidTimeHHMM(data.batas_jam_masuk) &&
         data.mode_presensi in ['masuk_saja', 'masuk_pulang'] &&
         isValidTimeHHMM(data.jam_pulang_standar) &&
@@ -146,7 +151,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'ownerId', 'nis', 'nama', 'kelas', 'gender',
-          'no_wa_ortu', 'tahun_ajaran', 'updatedAt'
+          'no_wa_ortu', 'tahun_ajaran', 'foto_siswa', 'updatedAt'
         ]) &&
         data.ownerId == schoolId &&
         isValidId(data.ownerId) &&
@@ -156,6 +161,7 @@ service cloud.firestore {
         data.gender in ['L', 'P'] &&
         isValidString(data.no_wa_ortu, 0, 32) &&
         isValidString(data.tahun_ajaran, 4, 32) &&
+        (!('foto_siswa' in data) || isValidString(data.foto_siswa, 0, 420000)) &&
         data.updatedAt == request.time;
     }
 
@@ -402,7 +408,8 @@ service cloud.firestore {
         request.resource.data.updatedAt == request.time &&
         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'nama_sekolah', 'nama_kepala_sekolah', 'nip_kepala_sekolah',
-          'ttd_kepala_sekolah', 'cap_sekolah', 'logo_sekolah', 'batas_jam_masuk',
+          'ttd_kepala_sekolah', 'cap_sekolah', 'logo_sekolah', 'logo_provinsi',
+          'kop_baris_1', 'kop_baris_2', 'kop_baris_3', 'batas_jam_masuk',
           'mode_presensi', 'jam_pulang_standar', 'tahun_ajaran', 'semester',
           'tema', 'script_url', 'no_wa_admin', 'show_creator_credit', 'updatedAt'
         ]) &&
@@ -420,7 +427,7 @@ service cloud.firestore {
           canAccessSchoolSubdoc(schoolId) &&
           request.resource.data.ownerId == resource.data.ownerId &&
           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'nis', 'nama', 'kelas', 'gender', 'no_wa_ortu', 'tahun_ajaran', 'updatedAt'
+            'nis', 'nama', 'kelas', 'gender', 'no_wa_ortu', 'tahun_ajaran', 'foto_siswa', 'updatedAt'
           ]) &&
           isValidStudentRecord(request.resource.data, schoolId);
         allow delete: if isValidId(studentId) && canAccessSchoolSubdoc(schoolId);

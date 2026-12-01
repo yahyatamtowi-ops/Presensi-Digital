@@ -335,6 +335,10 @@ export function subscribeToSchoolWorkspace(
         const list: Student[] = snap.docs
           .map((d) => {
             const data = d.data();
+            const foto =
+              typeof data.foto_siswa === 'string' && data.foto_siswa.trim()
+                ? data.foto_siswa.trim()
+                : undefined;
             return {
               nis: String(data.nis || ''),
               nama: String(data.nama || ''),
@@ -342,6 +346,7 @@ export function subscribeToSchoolWorkspace(
               gender: data.gender === 'P' ? ('P' as const) : ('L' as const),
               no_wa_ortu: String(data.no_wa_ortu || ''),
               tahun_ajaran: String(data.tahun_ajaran || ''),
+              ...(foto ? { foto_siswa: foto } : {}),
             };
           })
           .sort(
@@ -740,6 +745,10 @@ export async function pullSchoolWorkspaceFromServer(
     const students: Student[] = studentsSnap.docs
       .map((d) => {
         const data = d.data();
+        const foto =
+          typeof data.foto_siswa === 'string' && data.foto_siswa.trim()
+            ? data.foto_siswa.trim()
+            : undefined;
         return {
           nis: String(data.nis || ''),
           nama: String(data.nama || ''),
@@ -747,6 +756,7 @@ export async function pullSchoolWorkspaceFromServer(
           gender: data.gender === 'P' ? ('P' as const) : ('L' as const),
           no_wa_ortu: String(data.no_wa_ortu || ''),
           tahun_ajaran: String(data.tahun_ajaran || ''),
+          ...(foto ? { foto_siswa: foto } : {}),
         };
       })
       .sort(

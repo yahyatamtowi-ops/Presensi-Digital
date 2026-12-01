@@ -519,6 +519,7 @@ export function sanitizeStudents(rawList: unknown): Student[] {
     const gender: 'L' | 'P' = /^p/i.test(genderRaw) ? 'P' : 'L';
     const no_wa_ortu = getFieldCaseInsensitive(obj, ['no_wa_ortu', 'wa_ortu', 'no_wa']);
     const tahun_ajaran = getFieldCaseInsensitive(obj, ['tahun_ajaran', 'tahunajaran', 'ta']);
+    const foto_siswa = getFieldCaseInsensitive(obj, ['foto_siswa', 'foto', 'photo']);
 
     const nisKey = nis.toLowerCase();
     const normalizedYear = tahun_ajaran.replace(/\s+/g, '');
@@ -547,6 +548,9 @@ export function sanitizeStudents(rawList: unknown): Student[] {
         ...(tahun_ajaran || prev.tahun_ajaran
           ? { tahun_ajaran: tahun_ajaran || prev.tahun_ajaran }
           : {}),
+        ...(foto_siswa || prev.foto_siswa
+          ? { foto_siswa: foto_siswa || prev.foto_siswa }
+          : {}),
       };
       continue;
     }
@@ -559,6 +563,7 @@ export function sanitizeStudents(rawList: unknown): Student[] {
       gender,
       no_wa_ortu,
       ...(tahun_ajaran ? { tahun_ajaran } : {}),
+      ...(foto_siswa ? { foto_siswa } : {}),
     });
   }
   return out;

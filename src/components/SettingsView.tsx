@@ -326,6 +326,10 @@ function areSettingsEqual(a: SchoolSettings, b: SchoolSettings): boolean {
     (a.ttd_kepala_sekolah || '') === (b.ttd_kepala_sekolah || '') &&
     (a.cap_sekolah || '') === (b.cap_sekolah || '') &&
     (a.logo_sekolah || '') === (b.logo_sekolah || '') &&
+    (a.logo_provinsi || '') === (b.logo_provinsi || '') &&
+    (a.kop_baris_1 || '').trim() === (b.kop_baris_1 || '').trim() &&
+    (a.kop_baris_2 || '').trim() === (b.kop_baris_2 || '').trim() &&
+    (a.kop_baris_3 || '').trim() === (b.kop_baris_3 || '').trim() &&
     normalizeTimeHHMM(a.batas_jam_masuk, '07:15') ===
       normalizeTimeHHMM(b.batas_jam_masuk, '07:15') &&
     normalizeScheduleMode(a.mode_presensi, 'masuk_saja') ===
@@ -501,6 +505,11 @@ export function SettingsView({
 }: SettingsViewProps) {
   const [formState, setFormState] = useState<SchoolSettings>({
     ...settings,
+    logo_provinsi: settings.logo_provinsi || '',
+    kop_baris_1: settings.kop_baris_1 ?? 'PEMERINTAH PROVINSI RIAU',
+    kop_baris_2: settings.kop_baris_2 ?? 'DINAS PENDIDIKAN',
+    kop_baris_3:
+      settings.kop_baris_3 ?? (settings.nama_sekolah || DEFAULT_SCHOOL_NAME).toUpperCase(),
     batas_jam_masuk: normalizeTimeHHMM(settings.batas_jam_masuk, '07:15'),
     mode_presensi: normalizeScheduleMode(settings.mode_presensi, 'masuk_saja'),
     jam_pulang_standar: normalizeTimeHHMM(settings.jam_pulang_standar, '15:00'),
@@ -525,6 +534,7 @@ export function SettingsView({
   const [backupError, setBackupError] = useState<string | null>(null);
   const [savedAsDefaultNotice, setSavedAsDefaultNotice] = useState(false);
   const [logoError, setLogoError] = useState<string | null>(null);
+  const [provinceLogoError, setProvinceLogoError] = useState<string | null>(null);
   const [ttdError, setTtdError] = useState<string | null>(null);
   const [capError, setCapError] = useState<string | null>(null);
   const [showScriptGuide, setShowScriptGuide] = useState(false);
@@ -575,6 +585,11 @@ export function SettingsView({
       ttd_kepala_sekolah: settings.ttd_kepala_sekolah || '',
       cap_sekolah: settings.cap_sekolah || '',
       logo_sekolah: settings.logo_sekolah || DEFAULT_SCHOOL_LOGO,
+      logo_provinsi: settings.logo_provinsi || '',
+      kop_baris_1: settings.kop_baris_1 ?? 'PEMERINTAH PROVINSI RIAU',
+      kop_baris_2: settings.kop_baris_2 ?? 'DINAS PENDIDIKAN',
+      kop_baris_3:
+        settings.kop_baris_3 ?? (settings.nama_sekolah || DEFAULT_SCHOOL_NAME).toUpperCase(),
       batas_jam_masuk: normalizeTimeHHMM(settings.batas_jam_masuk, '07:15'),
       mode_presensi: normalizeScheduleMode(settings.mode_presensi, 'masuk_saja'),
       jam_pulang_standar: normalizeTimeHHMM(settings.jam_pulang_standar, '15:00'),
@@ -651,6 +666,21 @@ export function SettingsView({
     }
   }
 
+  async function handleProvinceLogoUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setProvinceLogoError(null);
+    try {
+      const dataUrl = await resizeLogoFileToDataUrl(file);
+      updateFormField({ logo_provinsi: dataUrl });
+    } catch (err) {
+      setProvinceLogoError(
+        err instanceof Error ? err.message : 'Gagal memuat logo Provinsi/Kabupaten.'
+      );
+    }
+  }
+
   async function handleTtdUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const input = e.target;
     const file = input.files?.[0];
@@ -699,6 +729,12 @@ export function SettingsView({
         tema: normalizeThemeId(formState.tema, 'indigo'),
         script_url: formState.script_url.trim(),
         logo_sekolah: formState.logo_sekolah || DEFAULT_SCHOOL_LOGO,
+        logo_provinsi: formState.logo_provinsi || '',
+        kop_baris_1: (formState.kop_baris_1 || '').trim() || 'PEMERINTAH PROVINSI RIAU',
+        kop_baris_2: (formState.kop_baris_2 || '').trim() || 'DINAS PENDIDIKAN',
+        kop_baris_3:
+          (formState.kop_baris_3 || '').trim() ||
+          (formState.nama_sekolah.trim() || DEFAULT_SCHOOL_NAME).toUpperCase(),
         no_wa_admin: (formState.no_wa_admin || '').trim(),
         show_creator_credit: formState.show_creator_credit !== false,
       };
@@ -1367,76 +1403,259 @@ export function SettingsView({
                     </p>
                   </div>
 
-                  {/* Edit Logo Sekolah */}
-          <div className="flex flex-col sm:flex-row sm:items-center gap-3.5 p-3.5 sm:p-4 rounded-xl bg-slate-50 border border-slate-200/80">
-            <div className="h-14 w-14 sm:h-16 sm:w-16 rounded-2xl border border-slate-200 bg-white flex items-center justify-center shrink-0 overflow-hidden p-1.5">
-              <img
-                src={formState.logo_sekolah || DEFAULT_SCHOOL_LOGO}
-                alt="Preview Logo Sekolah"
-                className="h-full w-full object-contain"
-              />
-            </div>
-            <div className="flex-1 min-w-0 space-y-2">
-              <div>
-                <p className="text-xs font-semibold text-slate-900">Logo Sekolah</p>
-                <p className="text-[11px] text-slate-500 leading-relaxed">
-                  Default menggunakan lambang resmi SMA Negeri 1 Kabun. Unggah gambar PNG, JPG, atau SVG untuk mengganti.
-                </p>
-              </div>
-              {logoError && (
-                <p className="text-xs font-medium text-rose-600">{logoError}</p>
-              )}
-              <div className="flex flex-wrap items-center gap-2">
-                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer">
-                  <ImagePlus className="h-3.5 w-3.5 text-indigo-600" aria-hidden="true" />
-                  <span>Ganti Logo</span>
-                  <input
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp,image/svg+xml"
-                    onChange={handleLogoUpload}
-                    className="sr-only"
-                  />
-                </label>
-                {formState.logo_sekolah && formState.logo_sekolah !== DEFAULT_SCHOOL_LOGO && (
-                  <button
-                    type="button"
-                    onClick={() => updateFormField({ logo_sekolah: DEFAULT_SCHOOL_LOGO })}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-200 bg-white text-xs font-medium text-rose-600 hover:bg-rose-50"
+                  {/* Logo Provinsi/Kabupaten (Kiri) & Logo Sekolah (Kanan) */}
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+                    {/* Logo Provinsi/Kabupaten — Sudut Kiri Kop */}
+                    <div
+                      data-testid="settings-province-logo-card"
+                      className="flex flex-col sm:flex-row sm:items-center gap-3.5 p-3.5 sm:p-4 rounded-xl bg-slate-50 border border-slate-200/80"
+                    >
+                      <div className="h-14 w-14 sm:h-16 sm:w-16 rounded-2xl border border-slate-200 bg-white flex items-center justify-center shrink-0 overflow-hidden p-1.5">
+                        {formState.logo_provinsi ? (
+                          <img
+                            src={formState.logo_provinsi}
+                            alt="Preview Logo Provinsi/Kabupaten"
+                            className="h-full w-full object-contain"
+                          />
+                        ) : (
+                          <span className="text-[10px] font-semibold text-slate-400 text-center leading-tight">
+                            Logo
+                            <br />
+                            Daerah
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex-1 min-w-0 space-y-2">
+                        <div>
+                          <p className="text-xs font-semibold text-slate-900">
+                            Logo Provinsi / Kabupaten{' '}
+                            <span className="text-[11px] font-medium text-indigo-600">
+                              (Sudut Kiri Kop)
+                            </span>
+                          </p>
+                          <p className="text-[11px] text-slate-500 leading-relaxed">
+                            Disematkan di sudut kiri Kop Surat semua dokumen PDF &amp; Kartu Tanda Siswa Elektronik.
+                          </p>
+                        </div>
+                        {provinceLogoError && (
+                          <p className="text-xs font-medium text-rose-600">{provinceLogoError}</p>
+                        )}
+                        <div className="flex flex-wrap items-center gap-2">
+                          <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer">
+                            <ImagePlus className="h-3.5 w-3.5 text-indigo-600" aria-hidden="true" />
+                            <span>
+                              {formState.logo_provinsi ? 'Ganti Logo Daerah' : 'Upload Logo Daerah'}
+                            </span>
+                            <input
+                              data-testid="input-province-logo"
+                              type="file"
+                              accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                              onChange={handleProvinceLogoUpload}
+                              className="sr-only"
+                            />
+                          </label>
+                          {formState.logo_provinsi && (
+                            <button
+                              type="button"
+                              onClick={() => updateFormField({ logo_provinsi: '' })}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-200 bg-white text-xs font-medium text-rose-600 hover:bg-rose-50"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Hapus</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Logo Sekolah — Sudut Kanan Kop */}
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-3.5 p-3.5 sm:p-4 rounded-xl bg-slate-50 border border-slate-200/80">
+                      <div className="h-14 w-14 sm:h-16 sm:w-16 rounded-2xl border border-slate-200 bg-white flex items-center justify-center shrink-0 overflow-hidden p-1.5">
+                        <img
+                          src={formState.logo_sekolah || DEFAULT_SCHOOL_LOGO}
+                          alt="Preview Logo Sekolah"
+                          className="h-full w-full object-contain"
+                        />
+                      </div>
+                      <div className="flex-1 min-w-0 space-y-2">
+                        <div>
+                          <p className="text-xs font-semibold text-slate-900">
+                            Logo Sekolah{' '}
+                            <span className="text-[11px] font-medium text-indigo-600">
+                              (Sudut Kanan Kop)
+                            </span>
+                          </p>
+                          <p className="text-[11px] text-slate-500 leading-relaxed">
+                            Disematkan di sudut kanan Kop Surat semua dokumen &amp; Kartu Tanda Siswa Elektronik.
+                          </p>
+                        </div>
+                        {logoError && (
+                          <p className="text-xs font-medium text-rose-600">{logoError}</p>
+                        )}
+                        <div className="flex flex-wrap items-center gap-2">
+                          <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer">
+                            <ImagePlus className="h-3.5 w-3.5 text-indigo-600" aria-hidden="true" />
+                            <span>Ganti Logo</span>
+                            <input
+                              type="file"
+                              accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                              onChange={handleLogoUpload}
+                              className="sr-only"
+                            />
+                          </label>
+                          {formState.logo_sekolah && formState.logo_sekolah !== DEFAULT_SCHOOL_LOGO && (
+                            <button
+                              type="button"
+                              onClick={() => updateFormField({ logo_sekolah: DEFAULT_SCHOOL_LOGO })}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-200 bg-white text-xs font-medium text-rose-600 hover:bg-rose-50"
+                            >
+                              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Default</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextName =
+                                formState.nama_sekolah.trim() || DEFAULT_SCHOOL_NAME;
+                              const nextLogo = formState.logo_sekolah || DEFAULT_SCHOOL_LOGO;
+                              onSetDefaultIdentity(nextName, nextLogo);
+                              const nextSavedPreview: SchoolSettings = {
+                                ...settings,
+                                nama_sekolah: nextName,
+                                logo_sekolah: nextLogo,
+                              };
+                              if (areSettingsEqual(formState, nextSavedPreview)) {
+                                setHasUnsavedChanges(false);
+                              }
+                              setSavedAsDefaultNotice(true);
+                              setTimeout(() => setSavedAsDefaultNotice(false), 3000);
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 transition-colors"
+                          >
+                            <BookmarkCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>
+                              {savedAsDefaultNotice
+                                ? 'Tersimpan sebagai Default'
+                                : 'Jadikan Default'}
+                            </span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Pengaturan Teks Kop Surat & Kartu Pelajar Elektronik (3 Baris) */}
+                  <div
+                    data-testid="settings-kop-surat-section"
+                    className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-4 space-y-3.5"
                   >
-                    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Kembalikan Logo Default</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    const nextName =
-                      formState.nama_sekolah.trim() || DEFAULT_SCHOOL_NAME;
-                    const nextLogo = formState.logo_sekolah || DEFAULT_SCHOOL_LOGO;
-                    onSetDefaultIdentity(nextName, nextLogo);
-                    const nextSavedPreview: SchoolSettings = {
-                      ...settings,
-                      nama_sekolah: nextName,
-                      logo_sekolah: nextLogo,
-                    };
-                    if (areSettingsEqual(formState, nextSavedPreview)) {
-                      setHasUnsavedChanges(false);
-                    }
-                    setSavedAsDefaultNotice(true);
-                    setTimeout(() => setSavedAsDefaultNotice(false), 3000);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 transition-colors"
-                >
-                  <BookmarkCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>
-                    {savedAsDefaultNotice
-                      ? 'Tersimpan sebagai Default'
-                      : 'Jadikan Nama & Logo Saat Ini Default'}
-                  </span>
-                </button>
-              </div>
-            </div>
-          </div>
+                    <div>
+                      <h3 className="text-xs font-semibold text-slate-900">
+                        Pengaturan Teks Kop Surat &amp; Kartu Tanda Pelajar Elektronik (3 Baris)
+                      </h3>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        Teks 3 baris ini otomatis digunakan pada Kop Kartu Tanda Siswa Elektronik dan semua dokumen PDF/Excel yang diunduh.
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label
+                          htmlFor="setting-kop-line-1"
+                          className="block text-[11px] font-medium text-slate-700 mb-1"
+                        >
+                          Baris 1 (Pemerintah Provinsi/Kab.)
+                        </label>
+                        <input
+                          id="setting-kop-line-1"
+                          type="text"
+                          value={formState.kop_baris_1 ?? ''}
+                          onChange={(e) => updateFormField({ kop_baris_1: e.target.value })}
+                          placeholder="PEMERINTAH PROVINSI RIAU"
+                          className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold uppercase text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="setting-kop-line-2"
+                          className="block text-[11px] font-medium text-slate-700 mb-1"
+                        >
+                          Baris 2 (Instansi / Dinas)
+                        </label>
+                        <input
+                          id="setting-kop-line-2"
+                          type="text"
+                          value={formState.kop_baris_2 ?? ''}
+                          onChange={(e) => updateFormField({ kop_baris_2: e.target.value })}
+                          placeholder="DINAS PENDIDIKAN"
+                          className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold uppercase text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="setting-kop-line-3"
+                          className="block text-[11px] font-medium text-slate-700 mb-1"
+                        >
+                          Baris 3 (Nama Sekolah)
+                        </label>
+                        <input
+                          id="setting-kop-line-3"
+                          type="text"
+                          value={formState.kop_baris_3 ?? ''}
+                          onChange={(e) => updateFormField({ kop_baris_3: e.target.value })}
+                          placeholder="SMA NEGERI 1 KABUN"
+                          className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold uppercase text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Live Mini Kop Surat Preview */}
+                    <div
+                      data-testid="settings-kop-preview"
+                      className="rounded-xl border border-slate-200 bg-white px-4 py-3 flex items-center justify-between gap-3"
+                    >
+                      <div className="h-11 w-11 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-center shrink-0 p-1 overflow-hidden">
+                        {formState.logo_provinsi ? (
+                          <img
+                            src={formState.logo_provinsi}
+                            alt="Logo Provinsi di Kop"
+                            className="h-full w-full object-contain"
+                          />
+                        ) : (
+                          <span className="text-[8px] font-semibold text-slate-400 text-center leading-tight">
+                            Logo
+                            <br />
+                            Kiri
+                          </span>
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1 text-center leading-tight">
+                        <p className="text-[10px] font-bold uppercase tracking-wide text-slate-600 truncate">
+                          {(formState.kop_baris_1 || 'PEMERINTAH PROVINSI RIAU').toUpperCase()}
+                        </p>
+                        <p className="text-[11px] font-bold uppercase tracking-wide text-slate-800 truncate">
+                          {(formState.kop_baris_2 || 'DINAS PENDIDIKAN').toUpperCase()}
+                        </p>
+                        <p className="text-xs sm:text-sm font-extrabold uppercase tracking-tight text-indigo-700 truncate">
+                          {(
+                            formState.kop_baris_3 ||
+                            formState.nama_sekolah ||
+                            DEFAULT_SCHOOL_NAME
+                          ).toUpperCase()}
+                        </p>
+                      </div>
+                      <div className="h-11 w-11 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-center shrink-0 p-1 overflow-hidden">
+                        <img
+                          src={formState.logo_sekolah || DEFAULT_SCHOOL_LOGO}
+                          alt="Logo Sekolah di Kop"
+                          className="h-full w-full object-contain"
+                        />
+                      </div>
+                    </div>
+                  </div>
 
           {/* School Name, Tahun Ajaran & Semester */}
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-4">

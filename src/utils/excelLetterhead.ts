@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx';
 import type { SchoolSettings } from '../types';
 import { DEFAULT_APP_NAME } from './seedData';
+import { resolveKopSuratLines } from './studentPhoto';
 import { formatSemesterLabel } from './subjectAttendance';
 
 export interface LetterheadExcelOptions {
@@ -54,7 +55,7 @@ export function buildLetterheadExcelSheet(
   } = options;
 
   const colCount = Math.max(2, headers.length);
-  const schoolName = (settings.nama_sekolah || 'SMA Negeri 1 Kabun').trim().toUpperCase();
+  const kop = resolveKopSuratLines(settings);
   const semesterLabel = formatSemesterLabel(settings.semester);
   const appLine = `${DEFAULT_APP_NAME.toUpperCase()} · TAHUN AJARAN ${settings.tahun_ajaran} · SEMESTER ${semesterLabel.toUpperCase()}`;
   const dividerLine = '══════════════════════════════════════════════════════════════════════════════';
@@ -71,19 +72,29 @@ export function buildLetterheadExcelSheet(
   const merges: XLSX.Range[] = [];
   const rowHeights: Array<{ hpt?: number }> = [];
 
-  // Row 0: School Name (Kop Surat)
-  aoa.push(makeMergedRow(schoolName));
+  // Row 0: Kop Baris 1 (e.g. PEMERINTAH PROVINSI RIAU)
+  aoa.push(makeMergedRow(kop.line1));
   merges.push({ s: { r: 0, c: 0 }, e: { r: 0, c: colCount - 1 } });
-  rowHeights.push({ hpt: 24 });
-
-  // Row 1: App & Academic Year subtitle
-  aoa.push(makeMergedRow(appLine));
-  merges.push({ s: { r: 1, c: 0 }, e: { r: 1, c: colCount - 1 } });
   rowHeights.push({ hpt: 18 });
 
-  // Row 2: Visual letterhead divider
-  aoa.push(makeMergedRow(dividerLine));
+  // Row 1: Kop Baris 2 (e.g. DINAS PENDIDIKAN)
+  aoa.push(makeMergedRow(kop.line2));
+  merges.push({ s: { r: 1, c: 0 }, e: { r: 1, c: colCount - 1 } });
+  rowHeights.push({ hpt: 19 });
+
+  // Row 2: Kop Baris 3 (e.g. SMA NEGERI 1 KABUN)
+  aoa.push(makeMergedRow(kop.line3));
   merges.push({ s: { r: 2, c: 0 }, e: { r: 2, c: colCount - 1 } });
+  rowHeights.push({ hpt: 24 });
+
+  // Row 3: App & Academic Year subtitle
+  aoa.push(makeMergedRow(appLine));
+  merges.push({ s: { r: 3, c: 0 }, e: { r: 3, c: colCount - 1 } });
+  rowHeights.push({ hpt: 18 });
+
+  // Row 4: Visual letterhead divider
+  aoa.push(makeMergedRow(dividerLine));
+  merges.push({ s: { r: 4, c: 0 }, e: { r: 4, c: colCount - 1 } });
   rowHeights.push({ hpt: 12 });
 
   // Row 3: Document Title
