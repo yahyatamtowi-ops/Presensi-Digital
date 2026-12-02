@@ -552,26 +552,40 @@ test('getAcademicYearDateRange and computeAttendanceAnalytics calculate Harian, 
     academicYear: '2026/2027',
   });
 
-  // Harian: 2 attended / 3 students = 67%
+  // Harian (1 active day × 3 students = 3 target): 2 attended / 3 = 67%, belumPresensi = 0
+  assert.equal(result.overviews.harian.targetPresensi, 3);
+  assert.equal(result.overviews.harian.belumPresensi, 0);
   assert.equal(result.overviews.harian.kehadiranPct, 67);
-  // Mingguan (16..22 Nov): r1(H), r2(T), r3(A), r4(H) -> 3/4 = 75%
+  // Mingguan (16..22 Nov: 2 active days × 3 students = 6 target): r1(H), r2(T), r3(A), r4(H) -> 3 attended / 6 = 50%, belum = 2
   assert.equal(result.overviews.mingguan.totalTercatat, 4);
-  assert.equal(result.overviews.mingguan.kehadiranPct, 75);
-  // Bulanan (Nov): r1..r5 -> 3/5 = 60%
+  assert.equal(result.overviews.mingguan.targetPresensi, 6);
+  assert.equal(result.overviews.mingguan.belumPresensi, 2);
+  assert.equal(result.overviews.mingguan.kehadiranPct, 50);
+  // Bulanan (Nov: 3 active days × 3 students = 9 target): r1..r5 -> 3 attended / 9 = 33%, belum = 4
   assert.equal(result.overviews.bulanan.totalTercatat, 5);
-  assert.equal(result.overviews.bulanan.kehadiranPct, 60);
-  // Semester Ganjil (Jul..Dec 2026): r1..r6 -> 4/6 = 67%
+  assert.equal(result.overviews.bulanan.targetPresensi, 9);
+  assert.equal(result.overviews.bulanan.belumPresensi, 4);
+  assert.equal(result.overviews.bulanan.kehadiranPct, 33);
+  // Semester Ganjil (Jul..Dec 2026: 4 active days × 3 students = 12 target): r1..r6 -> 4 attended / 12 = 33%, belum = 6
   assert.equal(result.overviews.semester.totalTercatat, 6);
-  assert.equal(result.overviews.semester.kehadiranPct, 67);
-  // Tahunan (Jul 2026..Jun 2027): r1..r7 -> 4/7 = 57%
+  assert.equal(result.overviews.semester.targetPresensi, 12);
+  assert.equal(result.overviews.semester.belumPresensi, 6);
+  assert.equal(result.overviews.semester.kehadiranPct, 33);
+  // Tahunan (Jul 2026..Jun 2027: 5 active days × 3 students = 15 target): r1..r7 -> 4 attended / 15 = 27%, belum = 8
   assert.equal(result.overviews.tahunan.totalTercatat, 7);
-  assert.equal(result.overviews.tahunan.kehadiranPct, 57);
+  assert.equal(result.overviews.tahunan.targetPresensi, 15);
+  assert.equal(result.overviews.tahunan.belumPresensi, 8);
+  assert.equal(result.overviews.tahunan.kehadiranPct, 27);
 
   // Class breakdown & attention highlights
   assert.equal(result.classAnalytics.length, 2);
   assert.equal(result.classAnalytics[0].kelas, 'X IPA 1');
   assert.ok(result.attentionStudents.some((s) => s.nis === '2026003'));
-  assert.ok(result.topStudents.some((s) => s.nis === '2026001'));
+  // 2026001 only attended 3 of 5 active days in tahunan (60%) -> should NOT be falsely promoted to topStudents
+  const s1Tahunan = result.studentRows.find((s) => s.nis === '2026001')!;
+  assert.equal(s1Tahunan.hariAktif, 5);
+  assert.equal(s1Tahunan.belumPresensi, 2);
+  assert.equal(s1Tahunan.skorKehadiranPct, 60);
 });
 
 test('determineAttendanceStatus handles dot-separated & AM/PM cutoff formats and checkout preserves Terlambat status', () => {
@@ -894,34 +908,35 @@ test('Izin > 7x/bulan and Sakit > 7 hari berturut-turut are flagged Kurang Baik 
     { nis: '904', nama: 'Sakit Beruntun 8hr', kelas: 'X IPA 1', gender: 'P', no_wa_ortu: '' },
   ];
 
+  // Use exact same 18 active school days (Nov 1..18) for every student so we isolate Izin/Sakit thresholds cleanly
   const allRecords: AttendanceRecord[] = [
-    // 901: 10 Hadir + 5 Izin => Sangat Baik
-    ...Array.from({ length: 10 }, (_, i) =>
+    // 901: 13 Hadir + 5 Izin = 18/18 active days => Sangat Baik (100%)
+    ...Array.from({ length: 13 }, (_, i) =>
       mkRec(`901h-${i}`, `2026-11-${String(i + 1).padStart(2, '0')}`, '901', 'Izin Aman 5x', 'Hadir')
     ),
     ...Array.from({ length: 5 }, (_, i) =>
-      mkRec(`901i-${i}`, `2026-11-${String(i + 12).padStart(2, '0')}`, '901', 'Izin Aman 5x', 'Izin')
+      mkRec(`901i-${i}`, `2026-11-${String(i + 14).padStart(2, '0')}`, '901', 'Izin Aman 5x', 'Izin')
     ),
-    // 902: 10 Hadir + 8 Izin in Nov => Kurang Baik
+    // 902: 10 Hadir + 8 Izin = 18/18 active days => Kurang Baik (penalized Izin > 7x/bulan)
     ...Array.from({ length: 10 }, (_, i) =>
       mkRec(`902h-${i}`, `2026-11-${String(i + 1).padStart(2, '0')}`, '902', 'Izin Berlebih 8x', 'Hadir')
     ),
     ...Array.from({ length: 8 }, (_, i) =>
-      mkRec(`902i-${i}`, `2026-11-${String(i + 12).padStart(2, '0')}`, '902', 'Izin Berlebih 8x', 'Izin')
+      mkRec(`902i-${i}`, `2026-11-${String(i + 11).padStart(2, '0')}`, '902', 'Izin Berlebih 8x', 'Izin')
     ),
-    // 903: 10 Hadir + 6 consecutive Sakit => Sangat Baik
-    ...Array.from({ length: 10 }, (_, i) =>
-      mkRec(`903h-${i}`, `2026-11-${String(i + 10).padStart(2, '0')}`, '903', 'Sakit Aman 6hr', 'Hadir')
-    ),
+    // 903: 6 consecutive Sakit + 12 Hadir = 18/18 active days => Sangat Baik (100%)
     ...Array.from({ length: 6 }, (_, i) =>
       mkRec(`903s-${i}`, `2026-11-${String(i + 1).padStart(2, '0')}`, '903', 'Sakit Aman 6hr', 'Sakit')
     ),
-    // 904: 10 Hadir + 8 consecutive Sakit => Kurang Baik
-    ...Array.from({ length: 10 }, (_, i) =>
-      mkRec(`904h-${i}`, `2026-11-${String(i + 12).padStart(2, '0')}`, '904', 'Sakit Beruntun 8hr', 'Hadir')
+    ...Array.from({ length: 12 }, (_, i) =>
+      mkRec(`903h-${i}`, `2026-11-${String(i + 7).padStart(2, '0')}`, '903', 'Sakit Aman 6hr', 'Hadir')
     ),
+    // 904: 8 consecutive Sakit + 10 Hadir = 18/18 active days => Kurang Baik (penalized Sakit > 7 hari berturut-turut)
     ...Array.from({ length: 8 }, (_, i) =>
       mkRec(`904s-${i}`, `2026-11-${String(i + 1).padStart(2, '0')}`, '904', 'Sakit Beruntun 8hr', 'Sakit')
+    ),
+    ...Array.from({ length: 10 }, (_, i) =>
+      mkRec(`904h-${i}`, `2026-11-${String(i + 9).padStart(2, '0')}`, '904', 'Sakit Beruntun 8hr', 'Hadir')
     ),
   ];
 
@@ -1188,5 +1203,147 @@ test('applyCollectiveCheckout confirms normal and early collective checkout with
   assert.equal(onTimeRes.updatedRecords[0].jam_pulang, '15:05:00');
   assert.equal(onTimeRes.updatedRecords[0].alasan_pulang_cepat, undefined);
 });
+
+test('Attendance percentage uses active school days so 1-day attendee and partially-present classes never show misleading 100%', () => {
+  // 20 students across 2 classes (10 in X IPA 1, 10 in X IPA 2)
+  const students20: Student[] = Array.from({ length: 20 }, (_, idx) => ({
+    nis: `300${String(idx + 1).padStart(2, '0')}`,
+    nama: `Siswa ${idx + 1}`,
+    kelas: idx < 10 ? 'X IPA 1' : 'X IPA 2',
+    gender: idx % 2 === 0 ? 'L' : 'P',
+    no_wa_ortu: '',
+  }));
+
+  const records: AttendanceRecord[] = [];
+  // 10 active school days in November 2026 (Nov 1..10)
+  // In X IPA 1:
+  // - Student 1 (30001) attends ALL 10 active days => 100% (Sangat Baik)
+  // - Student 2 (30002) attends ONLY 1 active day (T=0, S=0, I=0, A=0) => MUST be 10% (Perlu Perhatian), NEVER 100%!
+  // - Students 3..5 attend on Nov 10 only (so on Nov 10, 5 of 10 students in X IPA 1 came; S=0, I=0, A=0, T=0)
+  for (let d = 1; d <= 10; d++) {
+    const tgl = `2026-11-${String(d).padStart(2, '0')}`;
+    records.push({
+      id: `${tgl}_30001`,
+      tanggal: tgl,
+      nis: '30001',
+      nama: 'Siswa 1',
+      kelas: 'X IPA 1',
+      jam_masuk: '07:00:00',
+      status: 'Hadir',
+    });
+  }
+  records.push({
+    id: '2026-11-10_30002',
+    tanggal: '2026-11-10',
+    nis: '30002',
+    nama: 'Siswa 2',
+    kelas: 'X IPA 1',
+    jam_masuk: '07:05:00',
+    status: 'Hadir',
+  });
+  for (const nis of ['30003', '30004', '30005']) {
+    records.push({
+      id: `2026-11-10_${nis}`,
+      tanggal: '2026-11-10',
+      nis,
+      nama: `Siswa ${nis}`,
+      kelas: 'X IPA 1',
+      jam_masuk: '07:05:00',
+      status: 'Hadir',
+    });
+  }
+  // In X IPA 2: only 5 of 10 students attend on Nov 10 (S=0, I=0, A=0, T=0)
+  for (let i = 11; i <= 15; i++) {
+    const nis = `300${String(i).padStart(2, '0')}`;
+    records.push({
+      id: `2026-11-10_${nis}`,
+      tanggal: '2026-11-10',
+      nis,
+      nama: `Siswa ${i}`,
+      kelas: 'X IPA 2',
+      jam_masuk: '07:02:00',
+      status: 'Hadir',
+    });
+  }
+
+  // 1) Bulanan (10 active school days)
+  const monthly = computeAttendanceAnalytics({
+    students: students20,
+    records,
+    schoolRecords: records,
+    selectedPeriod: 'bulanan',
+    date: '2026-11-10',
+    month: '2026-11',
+    semester: 'ganjil',
+    semesterYear: 2026,
+    academicYear: '2026/2027',
+  });
+
+  const s1 = monthly.studentRows.find((r) => r.nis === '30001')!;
+  const s2 = monthly.studentRows.find((r) => r.nis === '30002')!;
+
+  assert.equal(s1.hariAktif, 10);
+  assert.equal(s1.belumPresensi, 0);
+  assert.equal(s1.skorKehadiranPct, 100);
+  assert.equal(evaluateAttendanceCategory(s1).label, 'Sangat Baik');
+
+  // Student attending only 1 day in 10 active days MUST NOT be 100%!
+  assert.equal(s2.hariAktif, 10);
+  assert.equal(s2.totalTercatat, 1);
+  assert.equal(s2.belumPresensi, 9);
+  assert.equal(s2.kehadiranPct, 10);
+  assert.equal(s2.skorKehadiranPct, 10);
+  assert.equal(evaluateAttendanceCategory(s2).label, 'Perlu Perhatian');
+
+  // 2) Harian on Nov 10: 5 of 10 students in X IPA 2 came (S=0, I=0, A=0, T=0) -> 50% (NOT 100%!)
+  const daily = computeAttendanceAnalytics({
+    students: students20,
+    records,
+    schoolRecords: records,
+    selectedPeriod: 'harian',
+    date: '2026-11-10',
+    month: '2026-11',
+    semester: 'ganjil',
+    semesterYear: 2026,
+    academicYear: '2026/2027',
+  });
+
+  const classX2Daily = daily.classAnalytics.find((c) => c.kelas === 'X IPA 2')!;
+  assert.equal(classX2Daily.hadir, 5);
+  assert.equal(classX2Daily.sakit, 0);
+  assert.equal(classX2Daily.izin, 0);
+  assert.equal(classX2Daily.alpa, 0);
+  assert.equal(classX2Daily.terlambat, 0);
+  assert.equal(classX2Daily.belumPresensi, 5);
+  assert.equal(classX2Daily.targetPresensi, 10);
+  assert.equal(classX2Daily.kehadiranPct, 50);
+  assert.equal(classX2Daily.skorKehadiranPct, 50);
+
+  // 3) Filtering to X IPA 2 in Bulanan while passing schoolRecords STILL uses school-wide 10 active days!
+  const x2Students = students20.filter((s) => s.kelas === 'X IPA 2');
+  const x2Records = records.filter((r) => r.kelas === 'X IPA 2');
+  const x2FilteredMonthly = computeAttendanceAnalytics({
+    students: x2Students,
+    records: x2Records,
+    schoolRecords: records,
+    selectedPeriod: 'bulanan',
+    date: '2026-11-10',
+    month: '2026-11',
+    semester: 'ganjil',
+    semesterYear: 2026,
+    academicYear: '2026/2027',
+  });
+
+  // Even though X IPA 2 only scanned on 1 date (Nov 10), school had 10 active days -> 5 / (10*10) = 5%
+  assert.equal(x2FilteredMonthly.overviews.bulanan.activeDays, 10);
+  assert.equal(x2FilteredMonthly.overviews.bulanan.targetPresensi, 100);
+  assert.equal(x2FilteredMonthly.overviews.bulanan.belumPresensi, 95);
+  assert.equal(x2FilteredMonthly.overviews.bulanan.skorKehadiranPct, 5);
+  const x2Student11 = x2FilteredMonthly.studentRows.find((r) => r.nis === '30011')!;
+  assert.equal(x2Student11.hariAktif, 10);
+  assert.equal(x2Student11.belumPresensi, 9);
+  assert.equal(x2Student11.skorKehadiranPct, 10);
+});
+
 
 

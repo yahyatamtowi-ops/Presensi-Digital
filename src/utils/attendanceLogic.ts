@@ -865,6 +865,8 @@ export interface PeriodSummaryRow {
   sakit: number;
   izin: number;
   alpa: number;
+  belumPresensi: number;
+  hariAktif: number;
   totalTercatat: number;
   kehadiranPct: number;
   tepatWaktuPct: number;
@@ -984,6 +986,8 @@ export interface AttendanceCountsInput {
   izin: number;
   alpa: number;
   totalTercatat: number;
+  belumPresensi?: number;
+  hariAktif?: number;
   denom?: number;
   maxMonthlyIzin?: number;
   penalizedIzinDays?: number;
@@ -993,17 +997,24 @@ export interface AttendanceCountsInput {
 
 /**
  * Computes fair attendance metrics:
+ * - Denominator (`denom`) = Total Hari Sekolah Aktif (or totalSiswa × Hari Aktif for class/period overview)
  * - Hadir tepat waktu = 100% (full credit, required for Sangat Baik)
  * - Izin <= 7x/month = 100% (excused, not penalized); > 7x/month = 50% (Kurang Baik)
  * - Sakit <= 7 consecutive days = 100% (excused, not penalized); > 7 consecutive days = 50% (Kurang Baik)
  * - Terlambat = 50% (Kurang Baik)
  * - Alpa = 0% (Kurang Baik / Perlu Perhatian)
+ * - Belum Presensi / Tanpa Catatan pada hari sekolah aktif = 0% (automatically lowers percentage)
  */
 export function computeFairAttendanceScore(input: AttendanceCountsInput): {
   skorKehadiranPct: number;
   tepatWaktuPct: number;
 } {
-  const denom = input.denom !== undefined ? input.denom : input.totalTercatat;
+  const denom =
+    input.denom !== undefined
+      ? input.denom
+      : input.hariAktif !== undefined && input.hariAktif > 0
+        ? Math.max(input.hariAktif, input.totalTercatat)
+        : input.totalTercatat;
   if (denom <= 0) {
     return { skorKehadiranPct: 0, tepatWaktuPct: 0 };
   }
@@ -1036,19 +1047,23 @@ export function computeFairAttendanceScore(input: AttendanceCountsInput): {
 
   const skorKehadiranPct = Math.min(100, Math.max(0, Math.round((weighted / denom) * 100)));
 
-  // On-time ratio evaluates days outside excused Sakit/Izin so excused students aren't penalized
+  // On-time ratio evaluates days outside excused Sakit/Izin so excused students aren't penalized,
+  // while unrecorded active school days (belumPresensi) remain in the denominator.
   const evaluatedDays = Math.max(0, denom - excusedIzin - excusedSakit);
   const tepatWaktuPct =
     evaluatedDays > 0
       ? Math.min(100, Math.max(0, Math.round((input.hadir / evaluatedDays) * 100)))
-      : 100;
+      : input.totalTercatat > 0
+        ? 100
+        : 0;
 
   return { skorKehadiranPct, tepatWaktuPct };
 }
 
 /**
  * Evaluates a fair 5-tier attendance category:
- * - Penalti (nilai kurang baik): Terlambat, Alpa, Izin > 7x dalam sebulan, dan Sakit > 7 hari berturut-turut.
+ * - Penalti (nilai kurang baik): Terlambat, Alpa, Tanpa Catatan pada hari sekolah aktif,
+ *   Izin > 7x dalam sebulan, dan Sakit > 7 hari berturut-turut.
  * - Izin <= 7x/bulan & Sakit <= 7 hari berturut-turut TIDAK dinilai kurang baik.
  */
 export function evaluateAttendanceCategory(
@@ -1057,18 +1072,45 @@ export function evaluateAttendanceCategory(
     tepatWaktuPct?: number;
   }
 ): AttendanceCategoryResult {
-  if (input.totalTercatat <= 0) {
+  const denom =
+    input.denom !== undefined
+      ? input.denom
+      : input.hariAktif !== undefined && input.hariAktif > 0
+        ? Math.max(input.hariAktif, input.totalTercatat)
+        : input.totalTercatat;
+
+  if (denom <= 0) {
     return {
       tier: 'belum_ada_data',
       label: 'Belum Ada Data',
-      shortReason: 'Belum ada catatan presensi pada periode ini',
+      shortReason: 'Belum ada hari sekolah aktif yang tercatat pada periode ini',
     };
   }
 
-  const computed = computeFairAttendanceScore(input);
+  const belumPresensi =
+    input.belumPresensi !== undefined
+      ? Math.max(0, input.belumPresensi)
+      : Math.max(0, denom - input.totalTercatat);
+
+  if (input.totalTercatat <= 0) {
+    const activeDayCount = input.hariAktif ?? denom;
+    if (activeDayCount <= 1) {
+      return {
+        tier: 'belum_ada_data',
+        label: 'Belum Presensi',
+        shortReason: 'Belum tercatat presensi pada hari sekolah aktif ini',
+      };
+    }
+    return {
+      tier: 'perlu_perhatian',
+      label: 'Perlu Perhatian',
+      shortReason: `Tidak pernah tercatat presensi selama ${activeDayCount} hari sekolah aktif`,
+    };
+  }
+
+  const computed = computeFairAttendanceScore({ ...input, denom });
   const skorPct = input.skorKehadiranPct ?? computed.skorKehadiranPct;
   const tepatWaktuPct = input.tepatWaktuPct ?? computed.tepatWaktuPct;
-  const denom = input.denom !== undefined && input.denom > 0 ? input.denom : input.totalTercatat;
   const alpaPct = Math.round((input.alpa / denom) * 100);
 
   const hasExcessIzin =
@@ -1078,7 +1120,7 @@ export function evaluateAttendanceCategory(
     (input.penalizedSakitDays ?? 0) > 0 ||
     (input.maxConsecutiveSakitDays ?? 0) > SAKIT_CONSECUTIVE_FAIR_LIMIT;
 
-  // Severe Alpa or very low score => Perlu Perhatian
+  // Severe Alpa, heavy unrecorded active days, or very low score => Perlu Perhatian
   if (alpaPct >= 30 || skorPct < 40 || (input.alpa > 0 && skorPct < 55)) {
     return {
       tier: 'perlu_perhatian',
@@ -1086,7 +1128,9 @@ export function evaluateAttendanceCategory(
       shortReason:
         input.alpa > 0
           ? 'Ketidakhadiran tanpa keterangan (Alpa) tinggi'
-          : 'Skor kehadiran rendah, perlu pembinaan',
+          : belumPresensi > 0
+            ? `Skor kehadiran rendah (${skorPct}%) — ${belumPresensi} hari/target aktif tanpa catatan presensi`
+            : 'Skor kehadiran rendah, perlu pembinaan',
     };
   }
 
@@ -1100,6 +1144,7 @@ export function evaluateAttendanceCategory(
     if (hasExcessSakitStreak) reasons.push('Sakit lebih dari 7 hari berturut-turut');
     if (input.terlambat > 0) reasons.push(`Terlambat ${input.terlambat}x`);
     if (input.alpa > 0) reasons.push(`Alpa ${input.alpa}x`);
+    if (belumPresensi > 0) reasons.push(`Tanpa catatan ${belumPresensi}x`);
     return {
       tier: 'kurang_baik',
       label: 'Kurang Baik',
@@ -1121,11 +1166,11 @@ export function evaluateAttendanceCategory(
     };
   }
 
-  if (tepatWaktuPct >= 90 && skorPct >= 90 && input.alpa === 0) {
+  if (tepatWaktuPct >= 90 && skorPct >= 90 && input.alpa === 0 && belumPresensi === 0) {
     return {
       tier: 'sangat_baik',
       label: 'Sangat Baik',
-      shortReason: 'Hadir tepat waktu ≥ 90%, tanpa Alpa, dan izin/sakit dalam batas wajar',
+      shortReason: 'Hadir tepat waktu ≥ 90%, tanpa Alpa maupun hari bolos, dan izin/sakit wajar',
     };
   }
 
@@ -1138,7 +1183,10 @@ export function evaluateAttendanceCategory(
     return {
       tier: 'baik',
       label: 'Baik',
-      shortReason: 'Mayoritas hadir tepat waktu tanpa Alpa',
+      shortReason:
+        belumPresensi > 0
+          ? `Mayoritas hadir tepat waktu (${belumPresensi} tanpa catatan presensi)`
+          : 'Mayoritas hadir tepat waktu tanpa Alpa',
     };
   }
 
@@ -1146,14 +1194,20 @@ export function evaluateAttendanceCategory(
     return {
       tier: 'cukup',
       label: 'Cukup',
-      shortReason: 'Hadir tepat waktu lebih banyak, masih ada keterlambatan atau Alpa ringan',
+      shortReason:
+        belumPresensi > 0
+          ? `Terdapat ${belumPresensi} hari/target aktif belum tercatat presensi`
+          : 'Hadir tepat waktu lebih banyak, masih ada keterlambatan atau Alpa ringan',
     };
   }
 
   return {
     tier: 'kurang_baik',
     label: 'Kurang Baik',
-    shortReason: 'Skor kehadiran masih di bawah standar baik',
+    shortReason:
+      belumPresensi > 0
+        ? `${belumPresensi} hari/target aktif belum tercatat presensi — skor kehadiran ${skorPct}%`
+        : 'Skor kehadiran masih di bawah standar baik',
   };
 }
 
@@ -1161,7 +1215,11 @@ export function buildPeriodSummaryRows(
   students: Student[],
   records: AttendanceRecord[],
   startDate: string,
-  endDate: string
+  endDate: string,
+  options?: {
+    activeDaysOverride?: number;
+    isDailyPeriod?: boolean;
+  }
 ): PeriodSummaryRow[] {
   const periodRecords = records.filter(
     (r) =>
@@ -1169,6 +1227,16 @@ export function buildPeriodSummaryRows(
       r.tanggal >= startDate &&
       r.tanggal <= endDate
   );
+
+  const distinctPeriodDates = new Set<string>();
+  for (const r of periodRecords) {
+    distinctPeriodDates.add(r.tanggal);
+  }
+  const baseActiveDays = options?.isDailyPeriod
+    ? 1
+    : options?.activeDaysOverride !== undefined
+      ? Math.max(options.activeDaysOverride, distinctPeriodDates.size)
+      : distinctPeriodDates.size;
 
   const map = new Map<string, PeriodSummaryRow>();
   const studentRecordsMap = new Map<string, AttendanceRecord[]>();
@@ -1184,6 +1252,8 @@ export function buildPeriodSummaryRows(
       sakit: 0,
       izin: 0,
       alpa: 0,
+      belumPresensi: 0,
+      hariAktif: baseActiveDays,
       totalTercatat: 0,
       kehadiranPct: 0,
       tepatWaktuPct: 0,
@@ -1209,6 +1279,8 @@ export function buildPeriodSummaryRows(
         sakit: 0,
         izin: 0,
         alpa: 0,
+        belumPresensi: 0,
+        hariAktif: baseActiveDays,
         totalTercatat: 0,
         kehadiranPct: 0,
         tepatWaktuPct: 0,
@@ -1232,15 +1304,26 @@ export function buildPeriodSummaryRows(
   }
 
   const rows = Array.from(map.entries()).map(([key, row]) => {
+    const hariAktif = options?.isDailyPeriod
+      ? Math.max(1, row.totalTercatat)
+      : baseActiveDays > 0
+        ? Math.max(baseActiveDays, row.totalTercatat)
+        : row.totalTercatat;
+    const belumPresensi = hariAktif > 0 ? Math.max(0, hariAktif - row.totalTercatat) : 0;
     const attended = row.hadir + row.terlambat;
     const kehadiranPct =
-      row.totalTercatat > 0 ? Math.round((attended / row.totalTercatat) * 100) : 0;
+      hariAktif > 0 ? Math.round((attended / hariAktif) * 100) : 0;
     const penaltyStats = analyzeStudentAttendancePenalties(studentRecordsMap.get(key) || []);
     const enrichedRow: PeriodSummaryRow = {
       ...row,
       ...penaltyStats,
+      hariAktif,
+      belumPresensi,
     };
-    const { skorKehadiranPct, tepatWaktuPct } = computeFairAttendanceScore(enrichedRow);
+    const { skorKehadiranPct, tepatWaktuPct } = computeFairAttendanceScore({
+      ...enrichedRow,
+      denom: hariAktif,
+    });
     return { ...enrichedRow, kehadiranPct, tepatWaktuPct, skorKehadiranPct };
   });
 
@@ -1392,6 +1475,7 @@ export interface PeriodAnalyticsOverview {
   izin: number;
   alpa: number;
   belumPresensi: number;
+  targetPresensi: number;
   totalTercatat: number;
   activeDays: number;
   kehadiranPct: number;
@@ -1409,6 +1493,9 @@ export interface ClassAnalyticsRow {
   sakit: number;
   izin: number;
   alpa: number;
+  belumPresensi: number;
+  targetPresensi: number;
+  activeDays: number;
   totalTercatat: number;
   kehadiranPct: number;
   tepatWaktuPct: number;
@@ -1435,8 +1522,19 @@ function summarizePeriodRecords(params: {
   subtitle: string;
   students: Student[];
   records: AttendanceRecord[];
+  schoolRecords?: AttendanceRecord[];
 }): PeriodAnalyticsOverview {
-  const { period, label, shortLabel, startDate, endDate, subtitle, students, records } = params;
+  const {
+    period,
+    label,
+    shortLabel,
+    startDate,
+    endDate,
+    subtitle,
+    students,
+    records,
+    schoolRecords,
+  } = params;
   const studentNisSet = new Set(students.map((s) => s.nis.trim().toLowerCase()));
   const filtered = records.filter((r) => {
     if (!r || !r.tanggal || !r.nis) return false;
@@ -1447,16 +1545,25 @@ function summarizePeriodRecords(params: {
     return true;
   });
 
+  // Compute school-wide active attendance dates within [startDate, endDate] so filtering
+  // to a single class with low attendance never artificially shrinks the active-day denominator.
+  const schoolActiveDateSet = new Set<string>();
+  const dateSource = schoolRecords && schoolRecords.length > 0 ? schoolRecords : records;
+  for (const r of dateSource) {
+    if (r && r.tanggal && r.tanggal >= startDate && r.tanggal <= endDate) {
+      schoolActiveDateSet.add(r.tanggal);
+    }
+  }
+
   let hadir = 0;
   let terlambat = 0;
   let sakit = 0;
   let izin = 0;
   let alpa = 0;
-  const activeDateSet = new Set<string>();
   const recordsByNis = new Map<string, AttendanceRecord[]>();
 
   for (const r of filtered) {
-    activeDateSet.add(r.tanggal);
+    schoolActiveDateSet.add(r.tanggal);
     const key = r.nis.trim().toLowerCase();
     if (!recordsByNis.has(key)) recordsByNis.set(key, []);
     recordsByNis.get(key)!.push(r);
@@ -1478,15 +1585,16 @@ function summarizePeriodRecords(params: {
 
   const totalTercatat = filtered.length;
   const attended = hadir + terlambat;
-  const belumPresensi =
-    period === 'harian' ? Math.max(0, students.length - totalTercatat) : 0;
+  const activeDays = schoolActiveDateSet.size;
+  const effectiveActiveDays = period === 'harian' ? 1 : activeDays;
 
-  const denom =
-    period === 'harian'
-      ? students.length > 0
-        ? students.length
-        : totalTercatat
+  const targetPresensi =
+    students.length > 0 && effectiveActiveDays > 0
+      ? Math.max(students.length * effectiveActiveDays, totalTercatat)
       : totalTercatat;
+  const belumPresensi = Math.max(0, targetPresensi - totalTercatat);
+  const denom = targetPresensi;
+
   const kehadiranPct = denom > 0 ? Math.round((attended / denom) * 100) : 0;
   const { skorKehadiranPct, tepatWaktuPct } = computeFairAttendanceScore({
     hadir,
@@ -1495,6 +1603,8 @@ function summarizePeriodRecords(params: {
     izin,
     alpa,
     totalTercatat,
+    belumPresensi,
+    hariAktif: effectiveActiveDays,
     denom,
     penalizedIzinDays,
     penalizedSakitDays,
@@ -1514,8 +1624,9 @@ function summarizePeriodRecords(params: {
     izin,
     alpa,
     belumPresensi,
+    targetPresensi,
     totalTercatat,
-    activeDays: activeDateSet.size,
+    activeDays,
     kehadiranPct,
     tepatWaktuPct,
     skorKehadiranPct,
@@ -1527,6 +1638,7 @@ function summarizePeriodRecords(params: {
 export function computeAttendanceAnalytics(params: {
   students: Student[];
   records: AttendanceRecord[];
+  schoolRecords?: AttendanceRecord[];
   selectedPeriod: AnalyticsPeriodType;
   date: string; // YYYY-MM-DD
   month: string; // YYYY-MM
@@ -1537,6 +1649,7 @@ export function computeAttendanceAnalytics(params: {
   const {
     students,
     records,
+    schoolRecords,
     selectedPeriod,
     date,
     month,
@@ -1566,6 +1679,7 @@ export function computeAttendanceAnalytics(params: {
       subtitle: dailyRange.subtitle,
       students,
       records,
+      schoolRecords,
     }),
     mingguan: summarizePeriodRecords({
       period: 'mingguan',
@@ -1576,6 +1690,7 @@ export function computeAttendanceAnalytics(params: {
       subtitle: weeklyRange.subtitle,
       students,
       records,
+      schoolRecords,
     }),
     bulanan: summarizePeriodRecords({
       period: 'bulanan',
@@ -1586,6 +1701,7 @@ export function computeAttendanceAnalytics(params: {
       subtitle: monthlyRange.subtitle,
       students,
       records,
+      schoolRecords,
     }),
     semester: summarizePeriodRecords({
       period: 'semester',
@@ -1596,6 +1712,7 @@ export function computeAttendanceAnalytics(params: {
       subtitle: semesterRange.subtitle,
       students,
       records,
+      schoolRecords,
     }),
     tahunan: summarizePeriodRecords({
       period: 'tahunan',
@@ -1606,16 +1723,23 @@ export function computeAttendanceAnalytics(params: {
       subtitle: yearlyRange.subtitle,
       students,
       records,
+      schoolRecords,
     }),
   };
 
   const selectedOverview = overviews[selectedPeriod];
+  const effectiveSelectedDays =
+    selectedPeriod === 'harian' ? 1 : selectedOverview.activeDays;
 
   const studentRows = buildPeriodSummaryRows(
     students,
     records,
     selectedOverview.startDate,
-    selectedOverview.endDate
+    selectedOverview.endDate,
+    {
+      activeDaysOverride: effectiveSelectedDays,
+      isDailyPeriod: selectedPeriod === 'harian',
+    }
   );
 
   // Class-level analytics for selected period
@@ -1631,6 +1755,9 @@ export function computeAttendanceAnalytics(params: {
         sakit: 0,
         izin: 0,
         alpa: 0,
+        belumPresensi: 0,
+        targetPresensi: 0,
+        activeDays: effectiveSelectedDays,
         totalTercatat: 0,
         kehadiranPct: 0,
         tepatWaktuPct: 0,
@@ -1653,6 +1780,9 @@ export function computeAttendanceAnalytics(params: {
         sakit: 0,
         izin: 0,
         alpa: 0,
+        belumPresensi: 0,
+        targetPresensi: 0,
+        activeDays: effectiveSelectedDays,
         totalTercatat: 0,
         kehadiranPct: 0,
         tepatWaktuPct: 0,
@@ -1675,12 +1805,12 @@ export function computeAttendanceAnalytics(params: {
   const classAnalytics = Array.from(classMap.values())
     .map((c) => {
       const attended = c.hadir + c.terlambat;
-      const denom =
-        selectedPeriod === 'harian'
-          ? c.totalSiswa > 0
-            ? c.totalSiswa
-            : c.totalTercatat
+      const targetPresensi =
+        c.totalSiswa > 0 && effectiveSelectedDays > 0
+          ? Math.max(c.totalSiswa * effectiveSelectedDays, c.totalTercatat)
           : c.totalTercatat;
+      const belumPresensi = Math.max(0, targetPresensi - c.totalTercatat);
+      const denom = targetPresensi;
       const { skorKehadiranPct, tepatWaktuPct } = computeFairAttendanceScore({
         hadir: c.hadir,
         terlambat: c.terlambat,
@@ -1688,12 +1818,17 @@ export function computeAttendanceAnalytics(params: {
         izin: c.izin,
         alpa: c.alpa,
         totalTercatat: c.totalTercatat,
+        belumPresensi,
+        hariAktif: effectiveSelectedDays,
         denom,
         penalizedIzinDays: c.penalizedIzinDays,
         penalizedSakitDays: c.penalizedSakitDays,
       });
       return {
         ...c,
+        belumPresensi,
+        targetPresensi,
+        activeDays: effectiveSelectedDays,
         kehadiranPct: denom > 0 ? Math.round((attended / denom) * 100) : 0,
         tepatWaktuPct,
         skorKehadiranPct,
@@ -1708,7 +1843,8 @@ export function computeAttendanceAnalytics(params: {
 
   const attentionStudents = studentRows
     .filter((r) => {
-      if (r.totalTercatat <= 0) return false;
+      if (r.hariAktif <= 0) return false;
+      if (r.totalTercatat <= 0 && r.hariAktif <= 1) return false;
       const cat = evaluateAttendanceCategory(r);
       return cat.tier === 'kurang_baik' || cat.tier === 'perlu_perhatian' || r.alpa > 0;
     })
@@ -1716,13 +1852,14 @@ export function computeAttendanceAnalytics(params: {
       (a, b) =>
         a.skorKehadiranPct - b.skorKehadiranPct ||
         b.alpa - a.alpa ||
+        b.belumPresensi - a.belumPresensi ||
         b.terlambat - a.terlambat ||
         a.nama.localeCompare(b.nama)
     )
     .slice(0, 6);
 
   const topStudents = studentRows
-    .filter((r) => evaluateAttendanceCategory(r).tier === 'sangat_baik')
+    .filter((r) => r.totalTercatat > 0 && evaluateAttendanceCategory(r).tier === 'sangat_baik')
     .sort(
       (a, b) =>
         b.tepatWaktuPct - a.tepatWaktuPct ||

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { SchoolSettings } from '../types';
 import { DEFAULT_SCHOOL_LOGO } from '../utils/seedData';
 import { unlockSpeechForMobile } from '../utils/sound';
+import { requestElementFullscreen } from '../utils/autoFullscreen';
 
 interface OpeningSplashProps {
   settings: SchoolSettings;
@@ -16,6 +17,7 @@ export function OpeningSplash({ settings, onFinish }: OpeningSplashProps) {
     if (finishedRef.current) return;
     finishedRef.current = true;
     if (fromUserGesture) {
+      void requestElementFullscreen(document.documentElement);
       unlockSpeechForMobile({ skipSpeechPrimer: true, consumePendingWelcome: false });
     }
     onFinish(fromUserGesture);

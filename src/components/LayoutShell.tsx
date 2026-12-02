@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   LayoutDashboard,
   QrCode,
@@ -41,6 +41,13 @@ import { DEFAULT_APP_NAME, DEFAULT_SCHOOL_LOGO } from '../utils/seedData';
 import { formatSemesterLabel } from '../utils/subjectAttendance';
 import { AdminNotificationBar, AdminStorageAlertBanner } from './AdminNotificationBar';
 import type { StorageAlertItem } from '../utils/storageHealth';
+import {
+  exitDocumentFullscreen,
+  initAutoFullscreen,
+  isDocumentFullscreen,
+  requestElementFullscreen,
+  type AutoFullscreenController,
+} from '../utils/autoFullscreen';
 
 interface CloudSyncUiState {
   connected: boolean;
@@ -300,21 +307,21 @@ export function LayoutShell({
   children,
 }: LayoutShellProps) {
   const [isFullscreen, setIsFullscreen] = useState<boolean>(() =>
-    typeof document !== 'undefined' ? Boolean(document.fullscreenElement) : false
+    typeof document !== 'undefined' ? isDocumentFullscreen() : false
   );
+  const fullscreenControllerRef = useRef<AutoFullscreenController | null>(null);
   const [showScrollTop, setShowScrollTop] = useState<boolean>(false);
   const [notifBarExpanded, setNotifBarExpanded] = useState<boolean>(false);
 
   useEffect(() => {
-    function handleFullscreenChange() {
-      const doc = document as Document & { webkitFullscreenElement?: Element | null };
-      setIsFullscreen(Boolean(document.fullscreenElement || doc.webkitFullscreenElement));
-    }
-    document.addEventListener('fullscreenchange', handleFullscreenChange);
-    document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
+    const controller = initAutoFullscreen({
+      onFullscreenChange: (active) => setIsFullscreen(active),
+    });
+    fullscreenControllerRef.current = controller;
+    setIsFullscreen(isDocumentFullscreen());
     return () => {
-      document.removeEventListener('fullscreenchange', handleFullscreenChange);
-      document.removeEventListener('webkitfullscreenchange', handleFullscreenChange);
+      controller.cleanup();
+      fullscreenControllerRef.current = null;
     };
   }, []);
 
@@ -334,28 +341,14 @@ export function LayoutShell({
   }
 
   async function handleToggleFullscreen() {
-    try {
-      const doc = document as Document & {
-        webkitFullscreenElement?: Element | null;
-        webkitExitFullscreen?: () => Promise<void> | void;
-      };
-      const el = document.documentElement as HTMLElement & {
-        webkitRequestFullscreen?: () => Promise<void> | void;
-      };
-      const activeFs = document.fullscreenElement || doc.webkitFullscreenElement;
-      if (!activeFs) {
-        if (el.requestFullscreen) {
-          await el.requestFullscreen();
-        } else if (el.webkitRequestFullscreen) {
-          await el.webkitRequestFullscreen();
-        }
-      } else if (document.exitFullscreen) {
-        await document.exitFullscreen();
-      } else if (doc.webkitExitFullscreen) {
-        await doc.webkitExitFullscreen();
-      }
-    } catch {
-      // Ignore fullscreen browser policy restrictions
+    if (!isDocumentFullscreen()) {
+      fullscreenControllerRef.current?.markManualEnter();
+      const entered = await requestElementFullscreen(document.documentElement);
+      if (entered) setIsFullscreen(true);
+    } else {
+      fullscreenControllerRef.current?.markManualExit();
+      const exited = await exitDocumentFullscreen();
+      if (exited) setIsFullscreen(false);
     }
   }
 

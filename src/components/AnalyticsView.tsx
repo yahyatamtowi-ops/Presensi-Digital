@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   BarChart3,
   Calendar,
@@ -11,7 +11,9 @@ import {
   GraduationCap,
   Download,
   FileSpreadsheet,
+  FileText,
   Info,
+  Calculator,
 } from 'lucide-react';
 import type {
   AnalyticsPeriodType,
@@ -33,8 +35,8 @@ import {
   buildClassAttendanceExplanation,
 } from '../utils/analyticsExplanation';
 import {
-  exportMonthlyAnalyticsExcel,
-  generateMonthlyAnalyticsPdf,
+  exportAttendanceAnalyticsExcel,
+  generateAttendanceAnalyticsPdf,
 } from '../utils/subjectAttendancePdf';
 
 interface MasterYearControl {
@@ -128,11 +130,16 @@ export function AnalyticsView({
     Number(today.slice(0, 4)) || new Date().getFullYear()
   );
   const [selectedClass, setSelectedClass] = useState<string>(assignedClass || 'ALL');
+  const [pdfClassFilter, setPdfClassFilter] = useState<string>(assignedClass || 'ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState<SortKey>('pct_desc');
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [showComparisonInfo, setShowComparisonInfo] = useState(false);
   const [showClassInfo, setShowClassInfo] = useState(false);
+
+  useEffect(() => {
+    setPdfClassFilter(assignedClass ? assignedClass : selectedClass);
+  }, [assignedClass, selectedClass]);
 
   const classes = useMemo(() => {
     const set = new Set<string>();
@@ -143,6 +150,7 @@ export function AnalyticsView({
   }, [students]);
 
   const effectiveClass = assignedClass ? assignedClass : selectedClass;
+  const effectivePdfClass = assignedClass ? assignedClass : pdfClassFilter;
 
   const filteredStudents = useMemo(() => {
     if (effectiveClass === 'ALL') return students;
@@ -166,6 +174,7 @@ export function AnalyticsView({
       computeAttendanceAnalytics({
         students: filteredStudents,
         records: filteredRecords,
+        schoolRecords: records,
         selectedPeriod,
         date: selectedDate,
         month: selectedMonth,
@@ -176,6 +185,7 @@ export function AnalyticsView({
     [
       filteredStudents,
       filteredRecords,
+      records,
       selectedPeriod,
       selectedDate,
       selectedMonth,
@@ -184,6 +194,44 @@ export function AnalyticsView({
       effectiveAcademicYear,
     ]
   );
+
+  // Analytics scoped specifically to the PDF export class selector
+  const pdfExportAnalytics = useMemo(() => {
+    if (effectivePdfClass === effectiveClass) {
+      return analytics;
+    }
+    const targetStudents =
+      effectivePdfClass === 'ALL'
+        ? students
+        : students.filter((s) => isSameClassName(s.kelas, effectivePdfClass));
+    const targetRecords =
+      effectivePdfClass === 'ALL'
+        ? records
+        : records.filter((r) => isSameClassName(r.kelas, effectivePdfClass));
+    return computeAttendanceAnalytics({
+      students: targetStudents,
+      records: targetRecords,
+      schoolRecords: records,
+      selectedPeriod,
+      date: selectedDate,
+      month: selectedMonth,
+      semester: selectedSemester,
+      semesterYear: selectedSemesterYear,
+      academicYear: effectiveAcademicYear,
+    });
+  }, [
+    analytics,
+    effectiveClass,
+    effectivePdfClass,
+    students,
+    records,
+    selectedPeriod,
+    selectedDate,
+    selectedMonth,
+    selectedSemester,
+    selectedSemesterYear,
+    effectiveAcademicYear,
+  ]);
 
   const visibleStudentRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -210,12 +258,13 @@ export function AnalyticsView({
           a.skorKehadiranPct - b.skorKehadiranPct ||
           a.tepatWaktuPct - b.tepatWaktuPct ||
           b.alpa - a.alpa ||
+          b.belumPresensi - a.belumPresensi ||
           a.nama.localeCompare(b.nama)
         );
       }
       if (sortBy === 'alpa_desc') {
         return (
-          b.alpa - a.alpa ||
+          b.alpa + b.belumPresensi - (a.alpa + a.belumPresensi) ||
           b.terlambat - a.terlambat ||
           a.skorKehadiranPct - b.skorKehadiranPct ||
           a.nama.localeCompare(b.nama)
@@ -228,20 +277,36 @@ export function AnalyticsView({
   }, [analytics.studentRows, searchQuery, sortBy]);
 
   const { selectedOverview } = analytics;
+  const effectiveSelectedDays =
+    selectedOverview.period === 'harian' ? 1 : selectedOverview.activeDays;
 
-  async function handleDownloadMonthlyPdf() {
+  function getPeriodFileKey(): string {
+    if (selectedPeriod === 'harian' || selectedPeriod === 'mingguan') return selectedDate;
+    if (selectedPeriod === 'bulanan') return selectedMonth;
+    if (selectedPeriod === 'semester') return `${selectedSemester}_${selectedSemesterYear}`;
+    return effectiveAcademicYear;
+  }
+
+  async function handleDownloadAnalyticsPdf() {
     setDownloadingPdf(true);
     try {
       const classLabel =
-        effectiveClass === 'ALL' ? 'Semua Kelas' : `Kelas ${effectiveClass}`;
-      const { blob, filename } = await generateMonthlyAnalyticsPdf({
+        effectivePdfClass === 'ALL' ? 'Semua Kelas' : `Kelas ${effectivePdfClass}`;
+      const exportOverview = pdfExportAnalytics.selectedOverview;
+      const exportRows = [...pdfExportAnalytics.studentRows].sort(
+        (a, b) => a.kelas.localeCompare(b.kelas) || a.nama.localeCompare(b.nama)
+      );
+      const { blob, filename } = await generateAttendanceAnalyticsPdf({
         settings,
-        monthLabel: analytics.overviews.bulanan.subtitle,
-        monthKey: selectedMonth,
+        periodLabel: exportOverview.label,
+        periodSubtitle: exportOverview.subtitle,
+        periodFileKey: getPeriodFileKey(),
         academicYearLabel: effectiveAcademicYear,
         classLabel,
-        overview: analytics.overviews.bulanan,
-        rows: visibleStudentRows,
+        overview: exportOverview,
+        classAnalytics:
+          effectivePdfClass === 'ALL' ? pdfExportAnalytics.classAnalytics : [],
+        rows: exportRows,
       });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -256,51 +321,68 @@ export function AnalyticsView({
     }
   }
 
-  function handleDownloadMonthlyExcel() {
+  function handleDownloadAnalyticsExcel() {
     const classLabel =
-      effectiveClass === 'ALL' ? 'Semua Kelas' : `Kelas ${effectiveClass}`;
-    exportMonthlyAnalyticsExcel({
+      effectivePdfClass === 'ALL' ? 'Semua Kelas' : `Kelas ${effectivePdfClass}`;
+    const exportOverview = pdfExportAnalytics.selectedOverview;
+    const exportRows = [...pdfExportAnalytics.studentRows].sort(
+      (a, b) => a.kelas.localeCompare(b.kelas) || a.nama.localeCompare(b.nama)
+    );
+    exportAttendanceAnalyticsExcel({
       settings,
-      monthLabel: analytics.overviews.bulanan.subtitle,
-      monthKey: selectedMonth,
+      periodLabel: exportOverview.label,
+      periodSubtitle: exportOverview.subtitle,
+      periodFileKey: getPeriodFileKey(),
       academicYearLabel: effectiveAcademicYear,
       classLabel,
-      rows: visibleStudentRows,
+      activeDays:
+        exportOverview.period === 'harian' ? 1 : exportOverview.activeDays,
+      rows: exportRows,
     });
   }
+
   const statusBreakdown = [
     {
-      label: 'Hadir Tepat Waktu',
+      label: 'Hadir Tepat Waktu (100%)',
       count: selectedOverview.hadir,
       color: 'bg-emerald-500',
       text: 'text-emerald-700',
     },
     {
-      label: 'Terlambat',
+      label: 'Terlambat (50%)',
       count: selectedOverview.terlambat,
       color: 'bg-amber-500',
       text: 'text-amber-700',
     },
     {
-      label: 'Sakit',
+      label: 'Sakit (100% jika ≤7 hr)',
       count: selectedOverview.sakit,
       color: 'bg-sky-500',
       text: 'text-sky-700',
     },
     {
-      label: 'Izin',
+      label: 'Izin (100% jika ≤7×/bln)',
       count: selectedOverview.izin,
       color: 'bg-indigo-400',
       text: 'text-indigo-700',
     },
     {
-      label: 'Alpa',
+      label: 'Alpa (0%)',
       count: selectedOverview.alpa,
       color: 'bg-rose-500',
       text: 'text-rose-700',
     },
+    {
+      label: 'Belum Presensi / Tanpa Catatan (0%)',
+      count: selectedOverview.belumPresensi,
+      color: 'bg-slate-400',
+      text: 'text-slate-700',
+    },
   ];
-  const totalStatusEntries = Math.max(1, selectedOverview.totalTercatat);
+  const totalStatusEntries = Math.max(
+    1,
+    selectedOverview.targetPresensi || selectedOverview.totalTercatat
+  );
 
   return (
     <div className="space-y-6">
@@ -364,13 +446,12 @@ export function AnalyticsView({
               sakit: ov.sakit,
               izin: ov.izin,
               alpa: ov.alpa,
+              belumPresensi: ov.belumPresensi,
+              hariAktif: ov.period === 'harian' ? 1 : ov.activeDays,
               penalizedIzinDays: ov.penalizedIzinDays,
               penalizedSakitDays: ov.penalizedSakitDays,
               totalTercatat: ov.totalTercatat,
-              denom:
-                ov.period === 'harian' && ov.totalSiswa > 0
-                  ? ov.totalSiswa
-                  : ov.totalTercatat,
+              denom: ov.targetPresensi || ov.totalTercatat,
               skorKehadiranPct: ov.skorKehadiranPct,
               tepatWaktuPct: ov.tepatWaktuPct,
             });
@@ -430,9 +511,12 @@ export function AnalyticsView({
                 <p className="mt-2 text-[11px] text-slate-500 truncate" title={ov.subtitle}>
                   {ov.subtitle}
                 </p>
-                <p className="mt-0.5 text-[11px] font-mono tabular-nums text-slate-600">
-                  H:{ov.hadir} ({ov.tepatWaktuPct}%) · T:{ov.terlambat} · S/I/A:
-                  {ov.sakit + ov.izin + ov.alpa}
+                <p
+                  className="mt-0.5 text-[10.5px] font-mono tabular-nums text-slate-600 truncate"
+                  title={`Hadir: ${ov.hadir}, Terlambat: ${ov.terlambat}, Sakit/Izin/Alpa: ${ov.sakit + ov.izin + ov.alpa}, Tanpa Catatan: ${ov.belumPresensi}`}
+                >
+                  H:{ov.hadir} · T:{ov.terlambat} · SIA:{ov.sakit + ov.izin + ov.alpa} · Blm:
+                  {ov.belumPresensi}
                 </p>
               </button>
             );
@@ -538,6 +622,140 @@ export function AnalyticsView({
         </div>
       </section>
 
+      {/* Dedicated PDF Download Bar with Class Filter (All 5 Periods) */}
+      <section
+        data-testid="analytics-pdf-bar"
+        aria-label="Bilah unduh PDF analisis kehadiran siswa"
+        className="bg-white rounded-2xl border border-slate-200/80 px-5 py-4 shadow-[0_1px_3px_rgba(15,23,42,0.04)] flex flex-col lg:flex-row lg:items-center justify-between gap-3.5"
+      >
+        <div className="flex items-start sm:items-center gap-3 min-w-0">
+          <div className="h-9 w-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+            <FileText className="h-4.5 w-4.5" aria-hidden="true" />
+          </div>
+          <div className="min-w-0">
+            <h2 className="text-sm font-semibold text-slate-900">
+              Unduh Laporan PDF Analisis Kehadiran Siswa
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+              <span>Periode: {selectedOverview.label} ({selectedOverview.subtitle})</span>
+              <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
+              <span>{effectiveSelectedDays} hari aktif</span>
+              <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
+              <span>
+                {effectivePdfClass === 'ALL'
+                  ? `Semua Kelas (${pdfExportAnalytics.studentRows.length} siswa)`
+                  : `Kelas ${effectivePdfClass} (${pdfExportAnalytics.studentRows.length} siswa)`}
+              </span>
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2.5 shrink-0">
+          {assignedClass ? (
+            <span className="text-xs font-medium text-slate-600 whitespace-nowrap">
+              Kelas: <strong className="text-slate-900">{assignedClass}</strong>
+            </span>
+          ) : (
+            <select
+              id="analytics-pdf-class-select"
+              data-testid="analytics-pdf-class-select"
+              aria-label="Pilih kelas untuk unduh PDF analisis kehadiran"
+              value={pdfClassFilter}
+              onChange={(e) => setPdfClassFilter(e.target.value)}
+              className="rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs font-medium text-slate-800 focus:bg-white focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+            >
+              <option value="ALL">Semua Kelas ({students.length} siswa)</option>
+              {classes.map((cls) => (
+                <option key={cls} value={cls}>
+                  Kelas {cls}
+                </option>
+              ))}
+            </select>
+          )}
+
+          <button
+            type="button"
+            data-testid="btn-download-analytics-pdf"
+            disabled={downloadingPdf || pdfExportAnalytics.studentRows.length === 0}
+            onClick={handleDownloadAnalyticsPdf}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 disabled:opacity-60 transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+          >
+            <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>
+              {downloadingPdf
+                ? 'Menyiapkan PDF...'
+                : `Unduh PDF (${effectivePdfClass === 'ALL' ? 'Semua Kelas' : effectivePdfClass})`}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="btn-download-analytics-excel"
+            disabled={pdfExportAnalytics.studentRows.length === 0}
+            onClick={handleDownloadAnalyticsExcel}
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap"
+          >
+            <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600 shrink-0" aria-hidden="true" />
+            <span>Excel</span>
+          </button>
+        </div>
+      </section>
+
+      {/* Transparent Attendance Percentage Calculation Formula & Active Denominator Panel */}
+      <section
+        data-testid="analytics-methodology-panel"
+        aria-label="Sistem penentuan persentase kehadiran siswa"
+        className="bg-white rounded-2xl border border-slate-200/80 px-5 py-4 shadow-[0_1px_3px_rgba(15,23,42,0.04)] space-y-2.5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Calculator className="h-4 w-4 text-indigo-600 shrink-0" aria-hidden="true" />
+            <h2 className="text-xs sm:text-sm font-semibold text-slate-900">
+              Sistem Penentuan Persentase &amp; Skor Kehadiran ({selectedOverview.label})
+            </h2>
+          </div>
+          <p className="text-xs font-mono tabular-nums text-slate-600">
+            Hari Aktif: <strong className="text-slate-900">{effectiveSelectedDays} hari</strong>
+            <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
+            Target: <strong className="text-slate-900">{selectedOverview.targetPresensi}</strong>
+            <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
+            Tercatat: <strong className="text-emerald-700">{selectedOverview.totalTercatat}</strong>
+            <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
+            Tanpa Catatan: <strong className="text-slate-800">{selectedOverview.belumPresensi}</strong>
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1 border-t border-slate-100 text-xs text-slate-600 leading-relaxed">
+          <div>
+            <p className="font-semibold text-slate-800">1. Pembagi = Hari Sekolah Aktif</p>
+            <p className="mt-0.5">
+              Skor tiap siswa dibagi terhadap <strong className="text-slate-800">total hari sekolah aktif ({effectiveSelectedDays} hari)</strong>, bukan hanya hari siswa hadir. Siswa yang hanya hadir 1 kali dari 10 hari aktif bernilai <strong className="font-mono text-slate-800">10%</strong>, bukan 100%.
+            </p>
+          </div>
+          <div>
+            <p className="font-semibold text-slate-800">2. Tanpa Catatan = Bobot 0%</p>
+            <p className="mt-0.5">
+              Siswa yang tidak hadir pada hari sekolah aktif dan belum diisi status S/I/A otomatis dihitung sebagai <strong className="text-slate-800">Belum Presensi / Tanpa Catatan (0%)</strong>, sehingga persentase kelas langsung mencerminkan kehadiran nyata meski S/I/A/T = 0.
+            </p>
+          </div>
+          <div>
+            <p className="font-semibold text-slate-800">3. Bobot Penilaian Adil</p>
+            <p className="mt-0.5">
+              <strong className="text-emerald-700">Hadir Tepat Waktu (100%)</strong> ·{' '}
+              <strong className="text-sky-700">Izin ≤7×/bln &amp; Sakit ≤7 hr (100%)</strong> ·{' '}
+              <strong className="text-amber-700">Terlambat / Izin &gt;7× / Sakit &gt;7 hr (50%)</strong> ·{' '}
+              <strong className="text-rose-700">Alpa &amp; Tanpa Catatan (0%)</strong>.
+            </p>
+          </div>
+        </div>
+
+        {selectedPeriod !== 'harian' && selectedOverview.activeDays === 1 && (
+          <p className="text-[11px] text-amber-800 bg-amber-50/70 border border-amber-200/80 rounded-xl px-3 py-2">
+            Catatan periode {selectedOverview.shortLabel}: Saat ini baru tercatat <strong>1 hari sekolah aktif</strong> di sistem untuk periode {selectedOverview.subtitle}. Siswa yang hadir pada hari tersebut bernilai <strong>1/1 (100%)</strong>, sedangkan siswa yang belum presensi bernilai <strong>0/1 (0%)</strong> dan otomatis menurunkan persentase kelas.
+          </p>
+        )}
+      </section>
+
       {/* Bento Analytics Visuals Row */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left: Cross-Period Comparison + Selected Period Status Distribution */}
@@ -623,13 +841,12 @@ export function AnalyticsView({
                 sakit: ov.sakit,
                 izin: ov.izin,
                 alpa: ov.alpa,
+                belumPresensi: ov.belumPresensi,
+                hariAktif: ov.period === 'harian' ? 1 : ov.activeDays,
                 penalizedIzinDays: ov.penalizedIzinDays,
                 penalizedSakitDays: ov.penalizedSakitDays,
                 totalTercatat: ov.totalTercatat,
-                denom:
-                  ov.period === 'harian' && ov.totalSiswa > 0
-                    ? ov.totalSiswa
-                    : ov.totalTercatat,
+                denom: ov.targetPresensi || ov.totalTercatat,
                 skorKehadiranPct: ov.skorKehadiranPct,
                 tepatWaktuPct: ov.tepatWaktuPct,
               });
@@ -670,21 +887,21 @@ export function AnalyticsView({
             })}
           </div>
 
-          {/* Selected Period Status Breakdown */}
+          {/* Selected Period Status Breakdown (includes Belum Presensi / Tanpa Catatan) */}
           <div className="space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-xs font-semibold text-slate-800 uppercase tracking-wide">
                 Distribusi Status · {selectedOverview.label}
               </h3>
               <span className="text-xs font-mono tabular-nums text-slate-500">
-                {selectedOverview.totalTercatat} catatan ({selectedOverview.activeDays} hari aktif)
+                {selectedOverview.totalTercatat} tercatat + {selectedOverview.belumPresensi} tanpa catatan ({effectiveSelectedDays} hari aktif)
               </span>
             </div>
 
             <div className="space-y-2.5">
               {statusBreakdown.map((item) => {
                 const pct =
-                  selectedOverview.totalTercatat > 0
+                  selectedOverview.targetPresensi > 0 || selectedOverview.totalTercatat > 0
                     ? Math.round((item.count / totalStatusEntries) * 100)
                     : 0;
                 return (
@@ -781,13 +998,12 @@ export function AnalyticsView({
                     sakit: cls.sakit,
                     izin: cls.izin,
                     alpa: cls.alpa,
+                    belumPresensi: cls.belumPresensi,
+                    hariAktif: cls.activeDays,
                     penalizedIzinDays: cls.penalizedIzinDays,
                     penalizedSakitDays: cls.penalizedSakitDays,
                     totalTercatat: cls.totalTercatat,
-                    denom:
-                      selectedPeriod === 'harian' && cls.totalSiswa > 0
-                        ? cls.totalSiswa
-                        : cls.totalTercatat,
+                    denom: cls.targetPresensi || cls.totalTercatat,
                     skorKehadiranPct: cls.skorKehadiranPct,
                     tepatWaktuPct: cls.tepatWaktuPct,
                   });
@@ -822,8 +1038,9 @@ export function AnalyticsView({
                         />
                       </div>
                       <p className="text-[11px] font-mono tabular-nums text-slate-500">
-                        H:{cls.hadir} ({cls.tepatWaktuPct}%) · T:{cls.terlambat} · S:{cls.sakit} · I:
-                        {cls.izin} · A:{cls.alpa}
+                        H:{cls.hadir} · T:{cls.terlambat} · S:{cls.sakit} · I:{cls.izin} · A:
+                        {cls.alpa} · Tanpa Catatan:{cls.belumPresensi}
+                        {cls.targetPresensi > 0 ? ` (target ${cls.targetPresensi})` : ''}
                       </p>
                     </div>
                   );
@@ -966,33 +1183,30 @@ export function AnalyticsView({
             >
               <option value="pct_desc">Skor Kehadiran Tertinggi</option>
               <option value="pct_asc">Skor Kehadiran Terendah</option>
-              <option value="alpa_desc">Alpa &amp; Terlambat Terbanyak</option>
+              <option value="alpa_desc">Alpa &amp; Tanpa Catatan Terbanyak</option>
               <option value="nama_asc">Nama Siswa (A–Z)</option>
             </select>
 
-            {selectedPeriod === 'bulanan' && (
-              <>
-                <button
-                  type="button"
-                  data-testid="btn-download-analytics-monthly-pdf"
-                  disabled={downloadingPdf}
-                  onClick={handleDownloadMonthlyPdf}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 disabled:opacity-60 transition-colors whitespace-nowrap"
-                >
-                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{downloadingPdf ? 'Menyiapkan PDF...' : 'Unduh PDF Bulanan'}</span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="btn-download-analytics-monthly-excel"
-                  onClick={handleDownloadMonthlyExcel}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap"
-                >
-                  <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
-                  <span>Excel</span>
-                </button>
-              </>
-            )}
+            <button
+              type="button"
+              data-testid="btn-download-analytics-monthly-pdf"
+              disabled={downloadingPdf || pdfExportAnalytics.studentRows.length === 0}
+              onClick={handleDownloadAnalyticsPdf}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 disabled:opacity-60 transition-colors whitespace-nowrap"
+            >
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{downloadingPdf ? 'Menyiapkan PDF...' : `Unduh PDF ${selectedOverview.shortLabel}`}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="btn-download-analytics-monthly-excel"
+              disabled={pdfExportAnalytics.studentRows.length === 0}
+              onClick={handleDownloadAnalyticsExcel}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap"
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+              <span>Excel</span>
+            </button>
           </div>
         </div>
 
@@ -1000,24 +1214,35 @@ export function AnalyticsView({
           <table className="w-full text-left border-collapse text-sm">
             <thead>
               <tr className="bg-slate-50 border-b border-slate-200/80 text-xs font-semibold text-slate-500">
-                <th className="py-3 px-4 w-12 text-center">No</th>
-                <th className="py-3 px-4">NISN</th>
-                <th className="py-3 px-4">Nama Siswa</th>
-                <th className="py-3 px-4">Kelas</th>
-                <th className="py-3 px-3 text-center">Hadir</th>
-                <th className="py-3 px-3 text-center">Telat</th>
-                <th className="py-3 px-3 text-center">Sakit</th>
-                <th className="py-3 px-3 text-center">Izin</th>
-                <th className="py-3 px-3 text-center">Alpa</th>
-                <th className="py-3 px-3 text-center">Total</th>
-                <th className="py-3 px-4 min-w-[150px]">Skor Kehadiran</th>
-                <th className="py-3 px-4">Kategori</th>
+                <th className="py-3 px-2.5 w-10 text-center">No</th>
+                <th className="py-3 px-2.5">NISN</th>
+                <th className="py-3 px-2.5">Nama Siswa</th>
+                <th className="py-3 px-2.5">Kelas</th>
+                <th className="py-3 px-2 text-center" title="Hadir Tepat Waktu">H</th>
+                <th className="py-3 px-2 text-center" title="Terlambat">T</th>
+                <th className="py-3 px-2 text-center" title="Sakit">S</th>
+                <th className="py-3 px-2 text-center" title="Izin">I</th>
+                <th className="py-3 px-2 text-center" title="Alpa">A</th>
+                <th
+                  className="py-3 px-2 text-center whitespace-nowrap"
+                  title="Jumlah hari sekolah aktif tanpa catatan presensi siswa (bobot 0%)"
+                >
+                  Tanpa Cat.
+                </th>
+                <th
+                  className="py-3 px-2 text-center whitespace-nowrap"
+                  title="Jumlah catatan presensi dibanding total hari sekolah aktif"
+                >
+                  Tercatat
+                </th>
+                <th className="py-3 px-3 min-w-[132px]">Skor Kehadiran</th>
+                <th className="py-3 px-3">Kategori</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {visibleStudentRows.length === 0 ? (
                 <tr>
-                  <td colSpan={12} className="py-10 px-6 text-center text-xs text-slate-500">
+                  <td colSpan={13} className="py-10 px-6 text-center text-xs text-slate-500">
                     Tidak ada data siswa yang sesuai filter atau pencarian.
                   </td>
                 </tr>
@@ -1026,39 +1251,45 @@ export function AnalyticsView({
                   const badge = getPctBadge(row);
                   return (
                     <tr key={row.nis} className="hover:bg-slate-50/70 transition-colors">
-                      <td className="py-3 px-4 text-center text-xs font-mono text-slate-500">
+                      <td className="py-3 px-2.5 text-center text-xs font-mono text-slate-500">
                         {idx + 1}
                       </td>
-                      <td className="py-3 px-4 font-mono tabular-nums text-xs font-medium text-slate-700 whitespace-nowrap">
+                      <td className="py-3 px-2.5 font-mono tabular-nums text-xs font-medium text-slate-700 whitespace-nowrap">
                         {row.nis}
                       </td>
-                      <td className="py-3 px-4 font-medium text-slate-900 whitespace-nowrap">
+                      <td
+                        className="py-3 px-2.5 font-medium text-slate-900 max-w-[190px] truncate"
+                        title={row.nama}
+                      >
                         {row.nama}
                       </td>
-                      <td className="py-3 px-4 text-xs text-slate-600 whitespace-nowrap">
+                      <td className="py-3 px-2.5 text-xs text-slate-600 whitespace-nowrap">
                         {row.kelas}
                       </td>
-                      <td className="py-3 px-3 text-center font-mono tabular-nums text-xs font-semibold text-emerald-700">
+                      <td className="py-3 px-2 text-center font-mono tabular-nums text-xs font-semibold text-emerald-700">
                         {row.hadir}
                       </td>
-                      <td className="py-3 px-3 text-center font-mono tabular-nums text-xs font-semibold text-amber-700">
+                      <td className="py-3 px-2 text-center font-mono tabular-nums text-xs font-semibold text-amber-700">
                         {row.terlambat}
                       </td>
-                      <td className="py-3 px-3 text-center font-mono tabular-nums text-xs text-sky-700">
+                      <td className="py-3 px-2 text-center font-mono tabular-nums text-xs text-sky-700">
                         {row.sakit}
                       </td>
-                      <td className="py-3 px-3 text-center font-mono tabular-nums text-xs text-indigo-700">
+                      <td className="py-3 px-2 text-center font-mono tabular-nums text-xs text-indigo-700">
                         {row.izin}
                       </td>
-                      <td className="py-3 px-3 text-center font-mono tabular-nums text-xs font-semibold text-rose-700">
+                      <td className="py-3 px-2 text-center font-mono tabular-nums text-xs font-semibold text-rose-700">
                         {row.alpa}
                       </td>
-                      <td className="py-3 px-3 text-center font-mono tabular-nums text-xs text-slate-700">
-                        {row.totalTercatat}
+                      <td className="py-3 px-2 text-center font-mono tabular-nums text-xs font-semibold text-slate-600">
+                        {row.belumPresensi}
                       </td>
-                      <td className="py-3 px-4">
+                      <td className="py-3 px-2 text-center font-mono tabular-nums text-xs text-slate-700 whitespace-nowrap">
+                        {row.hariAktif > 0 ? `${row.totalTercatat}/${row.hariAktif} hr` : row.totalTercatat}
+                      </td>
+                      <td className="py-3 px-3">
                         <div className="space-y-1">
-                          <div className="flex items-center gap-2.5">
+                          <div className="flex items-center gap-2">
                             <div className="flex-1 h-2 rounded-full bg-slate-100 overflow-hidden">
                               <div
                                 className={`h-full rounded-full ${getTierBarColorClass(
@@ -1067,13 +1298,19 @@ export function AnalyticsView({
                                 style={{ width: `${Math.min(100, row.skorKehadiranPct)}%` }}
                               />
                             </div>
-                            <span className="font-mono tabular-nums text-xs font-bold text-slate-800 w-10 text-right">
+                            <span className="font-mono tabular-nums text-xs font-bold text-slate-800 w-9 text-right">
                               {row.skorKehadiranPct}%
                             </span>
                           </div>
-                          {row.totalTercatat > 0 && (
+                          {row.hariAktif > 0 && (
                             <p className="text-[10px] font-mono tabular-nums text-slate-500">
                               Tepat waktu: {row.tepatWaktuPct}%
+                              {row.belumPresensi > 0 ? (
+                                <span className="text-slate-600 font-medium">
+                                  {' '}
+                                  · {row.belumPresensi} hr kosong
+                                </span>
+                              ) : null}
                               {(row.penalizedIzinDays ?? 0) > 0 ? (
                                 <span className="text-orange-600 font-semibold">
                                   {' '}
@@ -1090,10 +1327,10 @@ export function AnalyticsView({
                           )}
                         </div>
                       </td>
-                      <td className="py-3 px-4 whitespace-nowrap">
+                      <td className="py-3 px-3 whitespace-nowrap">
                         <span
                           title={badge.shortReason}
-                          className={`inline-flex items-center px-2.5 py-0.5 rounded-lg border text-[11px] font-semibold ${badge.className}`}
+                          className={`inline-flex items-center px-2 py-0.5 rounded-lg border text-[11px] font-semibold ${badge.className}`}
                         >
                           {badge.label}
                         </span>

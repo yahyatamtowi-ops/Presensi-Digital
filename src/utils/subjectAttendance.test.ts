@@ -18,10 +18,12 @@ import {
   validateTransparentPngFile,
 } from './subjectAttendance';
 import {
+  generateAttendanceAnalyticsPdf,
   getMonthlyAnalyticsPdfColumns,
   getSubjectAttendancePdfColumns,
   resolveTeacherNip,
 } from './subjectAttendancePdf';
+import { computeAttendanceAnalytics } from './attendanceLogic';
 import { RECAP_PDF_F4_CONFIG } from './recapPdf';
 import type {
   MasterSubject,
@@ -488,3 +490,79 @@ test('upsertSubjectAttendanceStatus and computeSubjectSessionSummary track sessi
   assert.equal(summary.belumPresensi, 1);
   assert.equal(summary.persentaseHadir, 33);
 });
+
+test('generateAttendanceAnalyticsPdf builds valid PDF output for filtered class and all periods', async () => {
+  const settings = {
+    nama_sekolah: 'SMA NEGERI 1 KABUN',
+    alamat_sekolah: 'Jl. Pendidikan No. 1',
+    kepala_sekolah: 'Drs. H. Ahmad, M.Pd',
+    nip_kepala_sekolah: '197001011995011001',
+    tahun_ajaran: '2026/2027',
+    semester: 'ganjil' as const,
+    batas_jam_masuk: '07:15',
+    mode_presensi: 'masuk_pulang' as const,
+    jam_pulang_standar: '15:00',
+    fonnte_token: '',
+    fonnte_enabled: false,
+    tema: 'indigo' as const,
+    script_url: '',
+  };
+
+  const records = [
+    {
+      id: '2026-11-20_2026001',
+      tanggal: '2026-11-20',
+      nis: '2026001',
+      nama: 'Ahmad Fauzi',
+      kelas: 'X IPA 1',
+      jam_masuk: '07:05:00',
+      status: 'Hadir' as const,
+    },
+    {
+      id: '2026-11-21_2026001',
+      tanggal: '2026-11-21',
+      nis: '2026001',
+      nama: 'Ahmad Fauzi',
+      kelas: 'X IPA 1',
+      jam_masuk: '07:08:00',
+      status: 'Hadir' as const,
+    },
+  ];
+
+  const x1Students = SAMPLE_STUDENTS.filter((s) => s.kelas === 'X IPA 1');
+  const x1Analytics = computeAttendanceAnalytics({
+    students: x1Students,
+    records,
+    schoolRecords: records,
+    selectedPeriod: 'bulanan',
+    date: '2026-11-21',
+    month: '2026-11',
+    semester: 'ganjil',
+    semesterYear: 2026,
+    academicYear: '2026/2027',
+  });
+
+  // Check column widths include Blm and total exactly 187mm
+  const cols = getMonthlyAnalyticsPdfColumns();
+  assert.ok(cols.some((c) => c.header === 'Blm'));
+  assert.equal(cols.reduce((acc, c) => acc + c.width, 0), RECAP_PDF_F4_CONFIG.contentWidth);
+
+  // Verify generateAttendanceAnalyticsPdf builds a valid non-empty PDF Blob cleanly
+  const pdfResult = await generateAttendanceAnalyticsPdf({
+    settings,
+    periodLabel: 'Bulanan',
+    periodSubtitle: 'November 2026',
+    periodFileKey: '2026-11',
+    academicYearLabel: '2026/2027 · Semester Ganjil',
+    classLabel: 'X IPA 1',
+    overview: x1Analytics.overviews.bulanan,
+    rows: x1Analytics.studentRows,
+    classAnalytics: x1Analytics.classAnalytics,
+  });
+
+  assert.ok(pdfResult.filename.includes('Bulanan'));
+  assert.ok(pdfResult.filename.includes('X_IPA_1'));
+  assert.ok(pdfResult.filename.endsWith('.pdf'));
+  assert.ok(pdfResult.blob.size > 1000);
+});
+

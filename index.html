@@ -2,7 +2,10 @@
 <html lang="id">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <title>Presensi Digital — SMA Negeri 1 Kabun</title>
     <link rel="icon" type="image/png" href="/assets/aistudio/LOGO_SMANSA_3D_d5e941c9.png" />
     <meta name="description" content="Aplikasi Presensi Digital siswa berbasis scan QR Code Kartu Tanda Siswa dengan sinkronisasi Google Sheets dan Cloud Firebase." />
@@ -19,6 +22,21 @@
   </head>
   <body class="bg-[#F8FAFC] text-slate-900 antialiased selection:bg-indigo-100 selection:text-indigo-900">
     <div id="root"></div>
+    <script>
+      (function () {
+        try {
+          var el = document.documentElement;
+          if (!document.fullscreenElement && !document.webkitFullscreenElement) {
+            if (el.requestFullscreen) {
+              var p = el.requestFullscreen({ navigationUI: 'hide' });
+              if (p && typeof p.catch === 'function') p.catch(function () {});
+            } else if (el.webkitRequestFullscreen) {
+              el.webkitRequestFullscreen();
+            }
+          }
+        } catch (e) {}
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
