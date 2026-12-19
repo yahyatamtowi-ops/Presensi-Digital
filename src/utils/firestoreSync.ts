@@ -29,6 +29,7 @@ import type {
   SubjectAssignment,
   SubjectAttendanceRecord,
   TeacherSchedule,
+  TimetableConfig,
   UserAccount,
 } from '../types';
 import {
@@ -42,10 +43,13 @@ import {
   buildSubjectAssignmentPayload,
   buildSubjectRecordPayload,
   buildTeacherSchedulePayload,
+  buildTimetableConfigPayload,
   buildUserAccountPayload,
   extractSchoolSettingsFromDoc,
+  extractTimetableConfigFromDoc,
   lateCorrectionDocId,
   studentDocId,
+  timetableConfigDocId,
   toSafeFirestoreDocId,
 } from './firestorePayloads';
 import { normalizeAttendanceStatus } from './attendanceLogic';
@@ -57,6 +61,7 @@ export interface FullLocalSchoolSnapshot {
   records: AttendanceRecord[];
   masterSubjects: MasterSubject[];
   teacherSchedules: TeacherSchedule[];
+  timetableConfigs?: Record<string, TimetableConfig>;
   subjectAssignments: SubjectAssignment[];
   subjectRecords: SubjectAttendanceRecord[];
   accounts: UserAccount[];
@@ -69,6 +74,7 @@ export type WorkspaceCollectionKey =
   | 'records'
   | 'masterSubjects'
   | 'schedules'
+  | 'timetableConfigs'
   | 'subjectAssignments'
   | 'subjectRecords'
   | 'accounts'
@@ -81,6 +87,7 @@ export interface WorkspaceSubscriptionCallbacks {
   onRecords: (records: AttendanceRecord[]) => void;
   onMasterSubjects: (subjects: MasterSubject[]) => void;
   onTeacherSchedules: (schedules: TeacherSchedule[]) => void;
+  onTimetableConfigs?: (configs: Record<string, TimetableConfig>) => void;
   onSubjectAssignments: (assignments: SubjectAssignment[]) => void;
   onSubjectRecords: (records: SubjectAttendanceRecord[]) => void;
   onAccounts: (accounts: UserAccount[]) => void;
@@ -188,6 +195,12 @@ async function pushSubcollectionsToCloud(
       data: buildTeacherSchedulePayload(uid, sch, serverTimestamp()),
     });
   }
+  for (const [configKey, cfg] of Object.entries(snapshot.timetableConfigs || {})) {
+    ops.push({
+      pathSegments: ['schools', uid, 'timetableConfigs', timetableConfigDocId(configKey)],
+      data: buildTimetableConfigPayload(uid, configKey, cfg, serverTimestamp()),
+    });
+  }
   for (const asg of snapshot.subjectAssignments) {
     ops.push({
       pathSegments: [
@@ -260,6 +273,7 @@ export async function pushFullLocalStateToCloud(
         deleteAllInSubcollection(uid, 'attendance'),
         deleteAllInSubcollection(uid, 'subjects'),
         deleteAllInSubcollection(uid, 'schedules'),
+        deleteAllInSubcollection(uid, 'timetableConfigs'),
         deleteAllInSubcollection(uid, 'subjectAssignments'),
         deleteAllInSubcollection(uid, 'subjectRecords'),
         deleteAllInSubcollection(uid, 'accounts'),
@@ -648,6 +662,32 @@ export function subscribeToSchoolWorkspace(
     );
   }
 
+  // 10. Timetable Bell & Break Configurations (per Tahun Ajaran & Semester)
+  if (callbacks.onTimetableConfigs) {
+    const onTtConfigs = callbacks.onTimetableConfigs;
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'schools', uid, 'timetableConfigs'), where('ownerId', '==', uid)),
+        (snap) => {
+          if (!snap.metadata.fromCache) {
+            recordFirestoreOps({ reads: Math.max(1, snap.size) });
+            callbacks.onServerSync?.('timetableConfigs', snap.size);
+          }
+          const map: Record<string, TimetableConfig> = {};
+          for (const d of snap.docs) {
+            const extracted = extractTimetableConfigFromDoc(d.data(), d.id);
+            if (extracted) {
+              map[extracted.configKey] = extracted.config;
+            }
+          }
+          onTtConfigs(map);
+          callbacks.onSyncActivity();
+        },
+        handleListenerError(`schools/${uid}/timetableConfigs`)
+      )
+    );
+  }
+
   return () => {
     for (const unsub of unsubs) {
       unsub();
@@ -691,6 +731,7 @@ export async function pullSchoolWorkspaceFromServer(
       subjectRecordsSnap,
       accountsSnap,
       lateRequestsSnap,
+      timetableConfigsSnap,
     ] = await Promise.all([
       readParent(),
       getDocsPreferServer(
@@ -723,6 +764,9 @@ export async function pullSchoolWorkspaceFromServer(
           where('ownerId', '==', uid)
         )
       ),
+      getDocsPreferServer(
+        query(collection(db, 'schools', uid, 'timetableConfigs'), where('ownerId', '==', uid))
+      ),
     ]);
 
     recordFirestoreOps({
@@ -735,7 +779,8 @@ export async function pullSchoolWorkspaceFromServer(
         Math.max(1, assignmentsSnap.size) +
         Math.max(1, subjectRecordsSnap.size) +
         Math.max(1, accountsSnap.size) +
-        Math.max(1, lateRequestsSnap.size),
+        Math.max(1, lateRequestsSnap.size) +
+        Math.max(1, timetableConfigsSnap.size),
     });
 
     const settings = parentSnap.exists()
@@ -925,12 +970,21 @@ export async function pullSchoolWorkspaceFromServer(
       })
       .sort((a, b) => b.requested_at.localeCompare(a.requested_at));
 
+    const timetableConfigs: Record<string, TimetableConfig> = {};
+    for (const d of timetableConfigsSnap.docs) {
+      const extracted = extractTimetableConfigFromDoc(d.data(), d.id);
+      if (extracted) {
+        timetableConfigs[extracted.configKey] = extracted.config;
+      }
+    }
+
     return {
       settings,
       students,
       records,
       masterSubjects,
       teacherSchedules,
+      timetableConfigs,
       subjectAssignments,
       subjectRecords,
       accounts,
@@ -1162,6 +1216,42 @@ export async function deleteTeacherScheduleFromCloud(
     recordFirestoreOps({ deletes: 1 });
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function upsertTimetableConfigToCloud(
+  uid: string,
+  configKey: string,
+  config: TimetableConfig
+): Promise<void> {
+  const docId = timetableConfigDocId(configKey);
+  const path = `schools/${uid}/timetableConfigs/${docId}`;
+  try {
+    await setDoc(
+      doc(db, 'schools', uid, 'timetableConfigs', docId),
+      buildTimetableConfigPayload(uid, configKey, config, serverTimestamp())
+    );
+    recordFirestoreOps({ writes: 1 });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function bulkUpsertTimetableConfigsToCloud(
+  uid: string,
+  configs: Record<string, TimetableConfig>
+): Promise<void> {
+  const entries = Object.entries(configs || {});
+  if (entries.length === 0) return;
+  try {
+    await commitBatchedWrites(
+      entries.map(([configKey, cfg]) => ({
+        pathSegments: ['schools', uid, 'timetableConfigs', timetableConfigDocId(configKey)],
+        data: buildTimetableConfigPayload(uid, configKey, cfg, serverTimestamp()),
+      }))
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `schools/${uid}/timetableConfigs`);
   }
 }
 

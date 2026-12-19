@@ -8,6 +8,7 @@ import type {
   SubjectAssignment,
   SubjectAttendanceRecord,
   TeacherSchedule,
+  TimetableConfig,
   UserAccount,
 } from '../types';
 import { formatRoleLabel } from './auth';
@@ -22,6 +23,7 @@ import {
   sanitizeSubjectRecords,
   sanitizeTeacherSchedules,
 } from './subjectAttendance';
+import { sanitizeTimetableConfigs } from './timetableLogic';
 import { normalizeThemeId } from './themes';
 import { buildLetterheadExcelSheet } from './excelLetterhead';
 
@@ -42,6 +44,7 @@ export interface AppBackupPayload {
     subjectRecords?: SubjectAttendanceRecord[];
     masterSubjects?: MasterSubject[];
     teacherSchedules?: TeacherSchedule[];
+    timetableConfigs?: Record<string, TimetableConfig>;
   };
 }
 
@@ -63,13 +66,14 @@ export function createAppBackupPayload(params: {
   subjectRecords?: SubjectAttendanceRecord[];
   masterSubjects?: MasterSubject[];
   teacherSchedules?: TeacherSchedule[];
+  timetableConfigs?: Record<string, TimetableConfig>;
   exportedBy?: string;
   now?: Date;
 }): AppBackupPayload {
   const now = params.now ?? new Date();
   return {
     app: 'Presensi Digital',
-    schemaVersion: 4,
+    schemaVersion: 5,
     exportedAt: now.toISOString(),
     exportedBy: params.exportedBy?.trim() || 'Master Admin',
     data: {
@@ -95,6 +99,7 @@ export function createAppBackupPayload(params: {
       subjectRecords: sanitizeSubjectRecords(params.subjectRecords ?? []),
       masterSubjects: sanitizeMasterSubjects(params.masterSubjects ?? []),
       teacherSchedules: sanitizeTeacherSchedules(params.teacherSchedules ?? []),
+      timetableConfigs: sanitizeTimetableConfigs(params.timetableConfigs ?? {}),
     },
   };
 }
@@ -246,12 +251,13 @@ export function parseAndValidateBackupJson(
   const subjectRecords = sanitizeSubjectRecords(dataNode.subjectRecords);
   const masterSubjects = sanitizeMasterSubjects(dataNode.masterSubjects);
   const teacherSchedules = sanitizeTeacherSchedules(dataNode.teacherSchedules);
+  const timetableConfigs = sanitizeTimetableConfigs(dataNode.timetableConfigs);
 
   return {
     ok: true,
     backup: {
       app: 'Presensi Digital',
-      schemaVersion: typeof root.schemaVersion === 'number' ? root.schemaVersion : 4,
+      schemaVersion: typeof root.schemaVersion === 'number' ? root.schemaVersion : 5,
       exportedAt:
         typeof root.exportedAt === 'string'
           ? root.exportedAt
@@ -268,6 +274,7 @@ export function parseAndValidateBackupJson(
         subjectRecords,
         masterSubjects,
         teacherSchedules,
+        timetableConfigs,
       },
     },
   };

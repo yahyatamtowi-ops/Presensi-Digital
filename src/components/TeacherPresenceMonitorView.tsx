@@ -56,7 +56,7 @@ function formatIndonesianDateHeader(dateIso: string): string {
 }
 
 function getNearestWeekdayDateISO(fromDateIso: string, targetDayIndex: number): string {
-  // targetDayIndex: 1 = Senin .. 6 = Sabtu
+  // targetDayIndex: 1 = Senin .. 7 = Minggu
   const m = fromDateIso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   const base = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date();
   const currentDay = base.getDay(); // 0=Sun..6=Sat
@@ -419,13 +419,34 @@ export function TeacherPresenceMonitorView({
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
-            {[
-              { label: 'Senin', dayIdx: 1 },
-              { label: 'Selasa', dayIdx: 2 },
-              { label: 'Rabu', dayIdx: 3 },
-              { label: 'Kamis', dayIdx: 4 },
-              { label: 'Jumat', dayIdx: 5 },
-            ].map((item) => (
+            {(() => {
+              const days: Array<{ label: string; dayIdx: number }> = [
+                { label: 'Senin', dayIdx: 1 },
+                { label: 'Selasa', dayIdx: 2 },
+                { label: 'Rabu', dayIdx: 3 },
+                { label: 'Kamis', dayIdx: 4 },
+                { label: 'Jumat', dayIdx: 5 },
+              ];
+              const hasSabtu =
+                (activeTimetableConfig?.jumlah_hari ?? 5) >= 6 ||
+                schedules.some(
+                  (s) =>
+                    s.hari === 'Sabtu' &&
+                    (!s.tahun_ajaran || s.tahun_ajaran === settings.tahun_ajaran) &&
+                    normalizeSemester(s.semester, 'ganjil') === activeSemester
+                );
+              const hasMinggu =
+                (activeTimetableConfig?.jumlah_hari ?? 5) >= 7 ||
+                schedules.some(
+                  (s) =>
+                    s.hari === 'Minggu' &&
+                    (!s.tahun_ajaran || s.tahun_ajaran === settings.tahun_ajaran) &&
+                    normalizeSemester(s.semester, 'ganjil') === activeSemester
+                );
+              if (hasSabtu) days.push({ label: 'Sabtu', dayIdx: 6 });
+              if (hasMinggu) days.push({ label: 'Minggu', dayIdx: 7 });
+              return days;
+            })().map((item) => (
               <button
                 key={item.label}
                 type="button"

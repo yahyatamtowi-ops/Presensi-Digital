@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AUTO_WORKSPACE_DISPLAY_NAME,
   AUTO_WORKSPACE_SUBTITLE,
@@ -33,12 +33,14 @@ import {
   type FonnteClientRole,
 } from './utils/fonnteClient';
 import { resolveAutoEnabledFonnteConfig } from './utils/fonnteAutoConnect';
+import { mergeCloudTimetableConfigs } from './utils/firestorePayloads';
 import {
   bulkDeleteAttendanceFromCloud,
   bulkDeleteSubjectRecordsFromCloud,
   bulkUpsertAttendanceToCloud,
   bulkUpsertStudentsToCloud,
   bulkUpsertSubjectRecordsToCloud,
+  bulkUpsertTimetableConfigsToCloud,
   clearAllAttendanceInCloud,
   deleteMasterSubjectFromCloud,
   deleteStudentFromCloud,
@@ -57,6 +59,7 @@ import {
   upsertSubjectAssignmentToCloud,
   upsertSubjectRecordToCloud,
   upsertTeacherScheduleToCloud,
+  upsertTimetableConfigToCloud,
   type FullLocalSchoolSnapshot,
   type WorkspaceCollectionKey,
 } from './utils/firestoreSync';
@@ -219,6 +222,7 @@ import {
   syncTimetableConfigsFromSchedules,
 } from './utils/timetableLogic';
 import { LayoutShell } from './components/LayoutShell';
+import { MenuTransitionLoader } from './components/MenuTransitionLoader';
 import { OpeningSplash } from './components/OpeningSplash';
 import { AuthLoadingOverlay, type AuthTransitionState } from './components/AuthLoadingOverlay';
 import { LoginModal } from './components/LoginModal';
@@ -339,6 +343,56 @@ export default function App() {
 
   // Scan QR is always the default initial page (accessible without login)
   const [activeTab, setActiveTab] = useState<TabId>('scan');
+  const [menuLoadingTab, setMenuLoadingTab] = useState<TabId | null>(null);
+  const activeTabRef = useRef<TabId>(activeTab);
+  activeTabRef.current = activeTab;
+  const menuLoadTimerRef = useRef<number | null>(null);
+  const menuRafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (menuLoadTimerRef.current !== null) {
+        window.clearTimeout(menuLoadTimerRef.current);
+      }
+      if (menuRafRef.current !== null) {
+        window.cancelAnimationFrame(menuRafRef.current);
+      }
+    };
+  }, []);
+
+  const cancelMenuTransition = useCallback(() => {
+    if (menuLoadTimerRef.current !== null) {
+      window.clearTimeout(menuLoadTimerRef.current);
+      menuLoadTimerRef.current = null;
+    }
+    if (menuRafRef.current !== null) {
+      window.cancelAnimationFrame(menuRafRef.current);
+      menuRafRef.current = null;
+    }
+    setMenuLoadingTab(null);
+  }, []);
+
+  const navigateWithLoading = useCallback(
+    (nextTab: TabId) => {
+      if (nextTab === activeTabRef.current) {
+        return;
+      }
+      cancelMenuTransition();
+      setMenuLoadingTab(nextTab);
+      menuRafRef.current = window.requestAnimationFrame(() => {
+        menuRafRef.current = null;
+        menuLoadTimerRef.current = window.setTimeout(() => {
+          menuLoadTimerRef.current = null;
+          startTransition(() => {
+            setActiveTab(nextTab);
+            setMenuLoadingTab(null);
+          });
+        }, 210);
+      });
+    },
+    [cancelMenuTransition]
+  );
+
   const [isOnline, setIsOnline] = useState<boolean>(() => isBrowserOnline());
 
   useEffect(() => {
@@ -371,6 +425,7 @@ export default function App() {
     records: 0,
     masterSubjects: 0,
     schedules: 0,
+    timetableConfigs: 0,
     subjectAssignments: 0,
     subjectRecords: 0,
     accounts: 0,
@@ -382,11 +437,13 @@ export default function App() {
     records: false,
     masterSubjects: false,
     schedules: false,
+    timetableConfigs: false,
     subjectAssignments: false,
     subjectRecords: false,
     accounts: false,
     lateCorrectionRequests: false,
   });
+  const autoBootstrappedTimetableConfigsRef = useRef(false);
   const cloudWorkspaceBootstrappingRef = useRef(false);
   const cloudRetryAttemptRef = useRef(0);
   const cloudHasNonEmptyRef = useRef({
@@ -447,6 +504,7 @@ export default function App() {
     records,
     masterSubjects,
     teacherSchedules,
+    timetableConfigs,
     subjectAssignments,
     subjectRecords,
     accounts,
@@ -458,6 +516,7 @@ export default function App() {
     records,
     masterSubjects,
     teacherSchedules,
+    timetableConfigs,
     subjectAssignments,
     subjectRecords,
     accounts,
@@ -737,9 +796,9 @@ export default function App() {
   const handleOpenStorageBackup = useCallback(() => {
     setSettingsInitialSubMenu('backup');
     setSettingsSubMenuNonce((n) => n + 1);
-    setActiveTab('pengaturan');
+    navigateWithLoading('pengaturan');
     window.scrollTo({ top: 0, behavior: 'smooth' });
-  }, []);
+  }, [navigateWithLoading]);
 
   const handleResetLocalQuota = useCallback(() => {
     setFirestoreDailyUsage(resetFirestoreDailyUsage());
@@ -805,6 +864,21 @@ export default function App() {
         cloudServerHydratedRef.current[collectionKey] = true;
         if (collectionKey !== 'settings') {
           cloudCountsRef.current[collectionKey] = count;
+        }
+        if (collectionKey === 'timetableConfigs' && count === 0 && !autoBootstrappedTimetableConfigsRef.current) {
+          const localConfigs = latestFullSnapshotRef.current.timetableConfigs || {};
+          const hasCustomLocal = Object.values(localConfigs).some(
+            (cfg) =>
+              Boolean(cfg.bell_locked_by_admin) ||
+              Boolean(cfg.day_overrides && Object.keys(cfg.day_overrides).length > 0) ||
+              Object.keys(cfg.cells || {}).length > 0
+          );
+          if (hasCustomLocal) {
+            autoBootstrappedTimetableConfigsRef.current = true;
+            void bulkUpsertTimetableConfigsToCloud(workspaceId, localConfigs).catch(() => {
+              autoBootstrappedTimetableConfigsRef.current = false;
+            });
+          }
         }
         cloudRetryAttemptRef.current = 0;
         setCloudConnected(true);
@@ -884,6 +958,27 @@ export default function App() {
         setTeacherSchedules(cloudSchedules);
         saveTeacherSchedules(cloudSchedules);
         syncTimetablesWithSchedules(cloudSchedules);
+      },
+      onTimetableConfigs: (cloudConfigs) => {
+        const cloudKeys = Object.keys(cloudConfigs);
+        cloudCountsRef.current.timetableConfigs = cloudKeys.length;
+        if (cloudKeys.length === 0) return;
+        const fallbackStart = latestDataRef.current.settings.batas_jam_masuk || '07:15';
+        const canonicalClasses = Array.from(
+          new Set(latestDataRef.current.students.map((s) => s.kelas.trim()).filter(Boolean))
+        ).sort((a, b) => a.localeCompare(b));
+        setTimetableConfigs((prev) => {
+          const merged = mergeCloudTimetableConfigs(
+            prev,
+            cloudConfigs,
+            latestFullSnapshotRef.current.teacherSchedules,
+            fallbackStart,
+            canonicalClasses
+          );
+          latestFullSnapshotRef.current.timetableConfigs = merged;
+          saveTimetableConfigs(merged);
+          return merged;
+        });
       },
       onSubjectAssignments: (cloudAssignments) => {
         if (
@@ -1108,6 +1203,39 @@ export default function App() {
           setTeacherSchedules(remote.teacherSchedules);
           saveTeacherSchedules(remote.teacherSchedules);
           syncTimetablesWithSchedules(remote.teacherSchedules);
+        }
+
+        if (
+          remote.timetableConfigs &&
+          Object.keys(remote.timetableConfigs).length > 0
+        ) {
+          const remoteTt = remote.timetableConfigs;
+          const fallbackStart = resolvedSettings.batas_jam_masuk || '07:15';
+          const canonicalClasses = Array.from(
+            new Set(
+              (remote.students.length > 0 ? remote.students : latestDataRef.current.students)
+                .map((s) => s.kelas.trim())
+                .filter(Boolean)
+            )
+          ).sort((a, b) => a.localeCompare(b));
+          const schedulesForMerge =
+            remote.teacherSchedules.length > 0
+              ? remote.teacherSchedules
+              : latestFullSnapshotRef.current.teacherSchedules;
+          cloudCountsRef.current.timetableConfigs = Object.keys(remoteTt).length;
+          cloudServerHydratedRef.current.timetableConfigs = true;
+          setTimetableConfigs((prev) => {
+            const merged = mergeCloudTimetableConfigs(
+              prev,
+              remoteTt,
+              schedulesForMerge,
+              fallbackStart,
+              canonicalClasses
+            );
+            latestFullSnapshotRef.current.timetableConfigs = merged;
+            saveTimetableConfigs(merged);
+            return merged;
+          });
         }
 
         if (
@@ -2594,7 +2722,7 @@ export default function App() {
   function handleSelectTab(tab: TabId) {
     const role = session?.role ?? null;
     if (canAccessTab(role, tab)) {
-      setActiveTab(tab);
+      navigateWithLoading(tab);
       if (settings.script_url.trim()) {
         void syncFromGas(settings.script_url, true);
       }
@@ -2622,7 +2750,7 @@ export default function App() {
         type: 'warning',
         title: 'Akses Terbatas untuk Kepala Sekolah',
         description:
-          'Akun Kepala Sekolah khusus mengakses Dashboard, Data Siswa, Rekap, Analisis, dan Pengaturan Profil.',
+          'Akun Kepala Sekolah khusus mengakses Dashboard, Kehadiran Guru, Data Siswa, Rekap, Analisis, dan Pengaturan Profil.',
       });
       return;
     }
@@ -2653,8 +2781,10 @@ export default function App() {
 
     const destination = pendingTab;
     setPendingTab(null);
+    cancelMenuTransition();
 
     pendingAuthCommitRef.current = () => {
+      cancelMenuTransition();
       setSession(result.session);
       saveAuthSession(result.session);
       if (result.session.role !== 'master_admin') {
@@ -2715,9 +2845,9 @@ export default function App() {
           title: `Dialihkan ke ${TAB_LABELS[defaultTab]}`,
           description:
             result.session.role === 'guru'
-              ? 'Akun Guru Mata Pelajaran memiliki akses ke menu Presensi Mapel, Rekap & Export, dan Analisis.'
+              ? 'Akun Guru Mata Pelajaran memiliki akses ke menu Presensi Mapel, Daftar Pelajaran, Rekap & Export, dan Analisis.'
               : result.session.role === 'kepala_sekolah'
-                ? 'Akun Kepala Sekolah memiliki akses ke menu Dashboard, Data Siswa, Rekap, Analisis, dan Pengaturan Profil.'
+                ? 'Akun Kepala Sekolah memiliki akses ke menu Dashboard, Kehadiran Guru, Data Siswa, Rekap, Analisis, dan Pengaturan Profil.'
                 : 'Menu ini hanya dapat diakses oleh Master Admin.',
         });
       } else if (!canAccessTab(result.session.role, activeTab) || activeTab === 'scan') {
@@ -2772,7 +2902,9 @@ export default function App() {
   }
 
   function handleLogout() {
+    cancelMenuTransition();
     pendingAuthCommitRef.current = () => {
+      cancelMenuTransition();
       clearAuthSession();
       setSession(null);
       setMasterYearFilter('ACTIVE');
@@ -4339,6 +4471,7 @@ export default function App() {
           records: fresh.records,
           masterSubjects,
           teacherSchedules: demoSchedules,
+          timetableConfigs: {},
           subjectAssignments: demoAssignments,
           subjectRecords: [],
           accounts,
@@ -4425,7 +4558,11 @@ export default function App() {
           previous.nama,
           res.subject.nama
         );
-        saveTimetableConfigs(renamed);
+        if (renamed !== prev) {
+          latestFullSnapshotRef.current.timetableConfigs = renamed;
+          saveTimetableConfigs(renamed);
+          runCloudWrite((uid) => bulkUpsertTimetableConfigsToCloud(uid, renamed));
+        }
         return renamed;
       });
     }
@@ -4713,14 +4850,21 @@ export default function App() {
     options?: { silent?: boolean }
   ) {
     const key = getTimetableConfigKey(config.tahun_ajaran, config.semester);
+    const persistedConfig: TimetableConfig = {
+      ...config,
+      bell_locked_by_admin: true,
+      updated_at: config.updated_at || new Date().toISOString(),
+    };
     setTimetableConfigs((prev) => {
       const nextConfigs = {
         ...prev,
-        [key]: config,
+        [key]: persistedConfig,
       };
+      latestFullSnapshotRef.current.timetableConfigs = nextConfigs;
       saveTimetableConfigs(nextConfigs);
       return nextConfigs;
     });
+    runCloudWrite((uid) => upsertTimetableConfigToCloud(uid, key, persistedConfig));
 
     const currentSchedules = latestFullSnapshotRef.current.teacherSchedules;
     const currentAssignments = latestFullSnapshotRef.current.subjectAssignments;
@@ -5157,6 +5301,7 @@ export default function App() {
       subjectRecords,
       masterSubjects,
       teacherSchedules,
+      timetableConfigs,
       exportedBy: session.nama,
     });
     const res = await saveBackupToComputer(payload, true);
@@ -5197,6 +5342,7 @@ export default function App() {
       subjectRecords,
       masterSubjects,
       teacherSchedules,
+      timetableConfigs,
       exportedBy: session.nama,
     });
     const { filename, meta } = exportFullExcelArchive(payload);
@@ -5228,37 +5374,97 @@ export default function App() {
       subjectRecords: restoredSubjectRecords,
       masterSubjects: restoredMasterSubjects,
       teacherSchedules: restoredTeacherSchedules,
+      timetableConfigs: restoredTimetableConfigs,
     } = backup.data;
+
+    const nowTs = Date.now();
+    lastLocalStudentsSaveAtRef.current = nowTs;
+    lastLocalRecordsSaveAtRef.current = nowTs;
+    lastLocalSettingsSaveAtRef.current = nowTs;
+    lastLocalAcademicSaveAtRef.current = nowTs;
 
     setPreviewTheme(null);
     setStudents(restoredStudents);
     setRecords(restoredRecords);
     setSettings(restoredSettings);
+    latestDataRef.current.students = restoredStudents;
+    latestDataRef.current.records = restoredRecords;
+    latestDataRef.current.settings = restoredSettings;
+    latestFullSnapshotRef.current.students = restoredStudents;
+    latestFullSnapshotRef.current.records = restoredRecords;
+    latestFullSnapshotRef.current.settings = restoredSettings;
     saveLocalStudents(restoredStudents);
     saveLocalRecords(restoredRecords);
     saveLocalSettings(restoredSettings);
     saveDefaultSchoolIdentity(restoredIdentity);
 
+    const finalAssignments = Array.isArray(restoredAssignments)
+      ? restoredAssignments
+      : subjectAssignments;
     if (Array.isArray(restoredAssignments)) {
       setSubjectAssignments(restoredAssignments);
+      latestFullSnapshotRef.current.subjectAssignments = restoredAssignments;
       saveSubjectAssignments(restoredAssignments);
     }
+
+    const finalSubjectRecords = Array.isArray(restoredSubjectRecords)
+      ? restoredSubjectRecords
+      : subjectRecords;
     if (Array.isArray(restoredSubjectRecords)) {
       setSubjectRecords(restoredSubjectRecords);
+      latestFullSnapshotRef.current.subjectRecords = restoredSubjectRecords;
       saveSubjectRecords(restoredSubjectRecords);
     }
+
+    const finalMasterSubjects =
+      Array.isArray(restoredMasterSubjects) && restoredMasterSubjects.length > 0
+        ? restoredMasterSubjects
+        : masterSubjects;
     if (Array.isArray(restoredMasterSubjects) && restoredMasterSubjects.length > 0) {
       setMasterSubjects(restoredMasterSubjects);
+      latestFullSnapshotRef.current.masterSubjects = restoredMasterSubjects;
       saveMasterSubjects(restoredMasterSubjects);
     }
+
+    const finalTeacherSchedules = Array.isArray(restoredTeacherSchedules)
+      ? restoredTeacherSchedules
+      : teacherSchedules;
     if (Array.isArray(restoredTeacherSchedules)) {
       setTeacherSchedules(restoredTeacherSchedules);
+      latestFullSnapshotRef.current.teacherSchedules = restoredTeacherSchedules;
       saveTeacherSchedules(restoredTeacherSchedules);
-      syncTimetablesWithSchedules(restoredTeacherSchedules);
     }
 
+    const hasRestoredTimetableConfigs =
+      restoredTimetableConfigs &&
+      typeof restoredTimetableConfigs === 'object' &&
+      Object.keys(restoredTimetableConfigs).length > 0;
+    const baseTimetableConfigs = hasRestoredTimetableConfigs
+      ? restoredTimetableConfigs
+      : latestFullSnapshotRef.current.timetableConfigs || timetableConfigs;
+    const restoredCanonicalClasses = Array.from(
+      new Set(restoredStudents.map((s) => s.kelas.trim()).filter(Boolean))
+    ).sort((a, b) => a.localeCompare(b));
+    const finalTimetableConfigs = Array.isArray(restoredTeacherSchedules)
+      ? syncTimetableConfigsFromSchedules(
+          baseTimetableConfigs,
+          restoredTeacherSchedules,
+          restoredSettings.batas_jam_masuk || '07:15',
+          restoredCanonicalClasses
+        )
+      : baseTimetableConfigs;
+
+    if (hasRestoredTimetableConfigs || Array.isArray(restoredTeacherSchedules)) {
+      setTimetableConfigs(finalTimetableConfigs);
+      latestFullSnapshotRef.current.timetableConfigs = finalTimetableConfigs;
+      saveTimetableConfigs(finalTimetableConfigs);
+    }
+
+    const finalAccounts = restoredAccounts.length > 0 ? restoredAccounts : accounts;
     if (restoredAccounts.length > 0) {
+      lastLocalAccountsSaveAtRef.current = nowTs;
       setAccounts(restoredAccounts);
+      latestFullSnapshotRef.current.accounts = restoredAccounts;
       saveUserAccounts(restoredAccounts);
     }
 
@@ -5291,20 +5497,11 @@ export default function App() {
             tema: restoredSettings.tema,
             logo_sekolah: restoredSettings.logo_sekolah || '',
           },
-          accounts: restoredAccounts.length > 0 ? restoredAccounts : accounts,
-          masterSubjects:
-            Array.isArray(restoredMasterSubjects) && restoredMasterSubjects.length > 0
-              ? restoredMasterSubjects
-              : masterSubjects,
-          teacherSchedules: Array.isArray(restoredTeacherSchedules)
-            ? restoredTeacherSchedules
-            : teacherSchedules,
-          subjectAssignments: Array.isArray(restoredAssignments)
-            ? restoredAssignments
-            : subjectAssignments,
-          subjectRecords: Array.isArray(restoredSubjectRecords)
-            ? restoredSubjectRecords
-            : subjectRecords,
+          accounts: finalAccounts,
+          masterSubjects: finalMasterSubjects,
+          teacherSchedules: finalTeacherSchedules,
+          subjectAssignments: finalAssignments,
+          subjectRecords: finalSubjectRecords,
         },
         restoredSettings.script_url
       );
@@ -5317,20 +5514,12 @@ export default function App() {
           settings: restoredSettings,
           students: restoredStudents,
           records: restoredRecords,
-          masterSubjects:
-            Array.isArray(restoredMasterSubjects) && restoredMasterSubjects.length > 0
-              ? restoredMasterSubjects
-              : masterSubjects,
-          teacherSchedules: Array.isArray(restoredTeacherSchedules)
-            ? restoredTeacherSchedules
-            : teacherSchedules,
-          subjectAssignments: Array.isArray(restoredAssignments)
-            ? restoredAssignments
-            : subjectAssignments,
-          subjectRecords: Array.isArray(restoredSubjectRecords)
-            ? restoredSubjectRecords
-            : subjectRecords,
-          accounts: restoredAccounts.length > 0 ? restoredAccounts : accounts,
+          masterSubjects: finalMasterSubjects,
+          teacherSchedules: finalTeacherSchedules,
+          timetableConfigs: finalTimetableConfigs,
+          subjectAssignments: finalAssignments,
+          subjectRecords: finalSubjectRecords,
+          accounts: finalAccounts,
         },
         true
       )
@@ -5360,7 +5549,7 @@ export default function App() {
       />
 
       <LayoutShell
-        activeTab={effectiveTab}
+        activeTab={menuLoadingTab ?? effectiveTab}
         onSelectTab={handleSelectTab}
         settings={settings}
         session={session}
@@ -5402,6 +5591,10 @@ export default function App() {
         toasts={toasts}
         onDismissToast={dismissToast}
       >
+        {menuLoadingTab ? (
+          <MenuTransitionLoader targetTab={menuLoadingTab} />
+        ) : (
+          <div key={effectiveTab} className="animate-menu-fade-in">
         {effectiveTab === 'scan' && (
           <ScannerView
             students={activeYearStudents}
@@ -5504,7 +5697,7 @@ export default function App() {
               })
             }
             onNavigateToSchedule={
-              session.role === 'master_admin' ? () => setActiveTab('jadwal') : undefined
+              session.role === 'master_admin' ? () => navigateWithLoading('jadwal') : undefined
             }
           />
         )}
@@ -5535,7 +5728,7 @@ export default function App() {
                   availableClasses
                 )
               }
-              onOpenSubjectAttendance={() => setActiveTab('mapel')}
+              onOpenSubjectAttendance={() => navigateWithLoading('mapel')}
             />
           )}
 
@@ -5601,7 +5794,7 @@ export default function App() {
             onUpdateSchedule={handleUpdateTeacherSchedule}
             onDeleteSchedule={handleDeleteTeacherSchedule}
             onBulkImportSchedules={handleBulkImportTeacherSchedules}
-            onNavigateToTimetable={() => setActiveTab('pengaturan_jadwal')}
+            onNavigateToTimetable={() => navigateWithLoading('pengaturan_jadwal')}
           />
         )}
 
@@ -5615,7 +5808,7 @@ export default function App() {
             schedules={teacherSchedules}
             timetableConfigs={timetableConfigs}
             onSaveTimetable={handleSaveTimetable}
-            onNavigateToScheduleManagement={() => setActiveTab('jadwal')}
+            onNavigateToScheduleManagement={() => navigateWithLoading('jadwal')}
           />
         )}
 
@@ -5673,7 +5866,7 @@ export default function App() {
             studentYearSummaries={studentYearSummaries}
             onViewStudentsByYear={(yr) => {
               setMasterYearFilter(yr === settings.tahun_ajaran ? 'ACTIVE' : yr);
-              setActiveTab('siswa');
+              navigateWithLoading('siswa');
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
             onCloneStudentsFromYear={handleCloneStudentsFromYear}
@@ -5716,6 +5909,8 @@ export default function App() {
               onNotifyToast: pushToast,
             }}
           />
+        )}
+          </div>
         )}
       </LayoutShell>
 

@@ -367,6 +367,76 @@ service cloud.firestore {
         data.updatedAt == request.time;
     }
 
+    function isValidTimetableBreak(b) {
+      return b is map &&
+        b.keys().hasAll(['id', 'label', 'jam_mulai', 'jam_selesai']) &&
+        b.keys().hasOnly(['id', 'label', 'jam_mulai', 'jam_selesai']) &&
+        isValidString(b.id, 1, 64) &&
+        isValidString(b.label, 1, 64) &&
+        isValidTimeHHMM(b.jam_mulai) &&
+        isValidTimeHHMM(b.jam_selesai);
+    }
+
+    function isValidTimetableDayOverride(ov) {
+      return ov is map &&
+        ov.keys().hasAll(['enabled', 'jumlah_jp', 'istirahat']) &&
+        ov.keys().hasOnly(['enabled', 'jam_mulai_sekolah', 'durasi_jp_menit', 'jumlah_jp', 'istirahat']) &&
+        ov.enabled is bool &&
+        (!('jam_mulai_sekolah' in ov) || isValidTimeHHMM(ov.jam_mulai_sekolah)) &&
+        (!('durasi_jp_menit' in ov) || (ov.durasi_jp_menit is int && ov.durasi_jp_menit >= 15 && ov.durasi_jp_menit <= 180)) &&
+        ov.jumlah_jp is int &&
+        ov.jumlah_jp >= 1 &&
+        ov.jumlah_jp <= 16 &&
+        ov.istirahat is list &&
+        ov.istirahat.size() <= 10 &&
+        (ov.istirahat.size() == 0 || isValidTimetableBreak(ov.istirahat[0]));
+    }
+
+    function isValidTimetableConfig(data, schoolId) {
+      return data.keys().hasAll([
+          'ownerId', 'id', 'tahun_ajaran', 'semester', 'jumlah_hari',
+          'jam_mulai_sekolah', 'durasi_jp_menit', 'jumlah_jp', 'istirahat',
+          'day_overrides', 'custom_classes', 'cells', 'bell_locked_by_admin',
+          'client_updated_at', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'id', 'tahun_ajaran', 'semester', 'jumlah_hari',
+          'jam_mulai_sekolah', 'durasi_jp_menit', 'jumlah_jp', 'istirahat',
+          'day_overrides', 'custom_classes', 'cells', 'bell_locked_by_admin',
+          'client_updated_at', 'updatedAt'
+        ]) &&
+        data.ownerId == schoolId &&
+        isValidId(data.ownerId) &&
+        isValidString(data.id, 4, 64) &&
+        isValidString(data.tahun_ajaran, 4, 32) &&
+        isValidSemester(data.semester) &&
+        data.jumlah_hari is int &&
+        data.jumlah_hari in [5, 6, 7] &&
+        isValidTimeHHMM(data.jam_mulai_sekolah) &&
+        data.durasi_jp_menit is int &&
+        data.durasi_jp_menit >= 15 &&
+        data.durasi_jp_menit <= 180 &&
+        data.jumlah_jp is int &&
+        data.jumlah_jp >= 1 &&
+        data.jumlah_jp <= 16 &&
+        data.istirahat is list &&
+        data.istirahat.size() <= 10 &&
+        (data.istirahat.size() == 0 || isValidTimetableBreak(data.istirahat[0])) &&
+        data.day_overrides is map &&
+        data.day_overrides.keys().hasOnly(['Jumat', 'Sabtu', 'Minggu']) &&
+        (!('Jumat' in data.day_overrides) || isValidTimetableDayOverride(data.day_overrides.Jumat)) &&
+        (!('Sabtu' in data.day_overrides) || isValidTimetableDayOverride(data.day_overrides.Sabtu)) &&
+        (!('Minggu' in data.day_overrides) || isValidTimetableDayOverride(data.day_overrides.Minggu)) &&
+        data.custom_classes is list &&
+        data.custom_classes.size() <= 100 &&
+        (data.custom_classes.size() == 0 || isValidString(data.custom_classes[0], 1, 64)) &&
+        data.cells is map &&
+        data.cells.size() <= 2000 &&
+        data.bell_locked_by_admin is bool &&
+        isValidString(data.client_updated_at, 0, 64) &&
+        data.updatedAt == request.time;
+    }
+
     function isValidAdminRole(data) {
       return data.keys().hasAll(['role', 'email', 'createdAt']) &&
         data.keys().hasOnly(['role', 'email', 'createdAt']) &&
@@ -485,6 +555,26 @@ service cloud.firestore {
           ]) &&
           isValidTeacherSchedule(request.resource.data, schoolId);
         allow delete: if isValidId(scheduleId) && canAccessSchoolSubdoc(schoolId);
+      }
+
+      // Timetable Bell & Break Configurations (per Tahun Ajaran & Semester)
+      match /timetableConfigs/{configId} {
+        allow get: if isValidId(configId) && canAccessSchoolSubdoc(schoolId);
+        allow list: if canListSchoolResource();
+        allow create: if isValidId(configId) &&
+          canAccessSchoolSubdoc(schoolId) &&
+          isValidTimetableConfig(request.resource.data, schoolId);
+        allow update: if isValidId(configId) &&
+          canAccessSchoolSubdoc(schoolId) &&
+          request.resource.data.ownerId == resource.data.ownerId &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'id', 'tahun_ajaran', 'semester', 'jumlah_hari', 'jam_mulai_sekolah',
+            'durasi_jp_menit', 'jumlah_jp', 'istirahat', 'day_overrides',
+            'custom_classes', 'cells', 'bell_locked_by_admin',
+            'client_updated_at', 'updatedAt'
+          ]) &&
+          isValidTimetableConfig(request.resource.data, schoolId);
+        allow delete: if isValidId(configId) && canAccessSchoolSubdoc(schoolId);
       }
 
       // Subject Assignments

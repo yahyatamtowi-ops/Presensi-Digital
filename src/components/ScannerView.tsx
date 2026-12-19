@@ -1009,42 +1009,47 @@ export function ScannerView({
               Belum ada catatan presensi pada hari ini.
             </p>
           ) : (
-            <div className="overflow-x-auto">
+            <div className="overflow-x-auto -mx-1 px-1">
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-slate-200 text-xs font-semibold text-slate-500">
-                    <th className="py-2.5 pr-3">Masuk</th>
-                    {showCheckoutColumn && <th className="py-2.5 px-3">Pulang</th>}
-                    <th className="py-2.5 px-3">NISN</th>
-                    <th className="py-2.5 px-3">Nama Siswa</th>
-                    <th className="py-2.5 px-3">Kelas</th>
-                    <th className="py-2.5 pl-3 text-right">Status</th>
+                    <th className="py-2 pr-2">Siswa</th>
+                    <th className="py-2 px-2">Waktu</th>
+                    <th className="py-2 pl-2 text-right">Status</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-sm">
                   {todayRecords.map((rec) => (
                     <tr key={rec.id} className="hover:bg-slate-50/70 transition-colors">
-                      <td className="py-2.5 pr-3 font-mono tabular-nums text-xs text-slate-600 whitespace-nowrap">
-                        {rec.jam_masuk}
+                      <td className="py-2.5 pr-2 align-top min-w-0">
+                        <div className="font-semibold text-slate-900 text-xs sm:text-[13px] leading-snug break-words">
+                          {rec.nama}
+                        </div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[11px] text-slate-500">
+                          <span className="font-mono tabular-nums">{rec.nis}</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-medium text-slate-600">{rec.kelas}</span>
+                        </div>
                       </td>
-                      {showCheckoutColumn && (
-                        <td className="py-2.5 px-3 text-xs text-slate-600">
-                          <div className="font-mono tabular-nums whitespace-nowrap">
-                            {rec.jam_pulang || '-'}
+                      <td className="py-2.5 px-2 align-top whitespace-nowrap">
+                        <div className="font-mono tabular-nums text-xs text-slate-700">
+                          {showCheckoutColumn ? `M: ${rec.jam_masuk}` : rec.jam_masuk}
+                        </div>
+                        {showCheckoutColumn && (
+                          <div className="font-mono tabular-nums text-[11px] text-slate-500 mt-0.5">
+                            P: {rec.jam_pulang || '-'}
                           </div>
-                          {rec.alasan_pulang_cepat && (
-                            <div className="text-[11px] text-amber-700 font-medium mt-0.5 max-w-[160px] truncate" title={rec.alasan_pulang_cepat}>
-                              Pulang cepat: {rec.alasan_pulang_cepat}
-                            </div>
-                          )}
-                        </td>
-                      )}
-                      <td className="py-2.5 px-3 font-mono tabular-nums text-xs font-medium text-slate-800 whitespace-nowrap">
-                        {rec.nis}
+                        )}
+                        {showCheckoutColumn && rec.alasan_pulang_cepat && (
+                          <div
+                            className="text-[11px] text-amber-700 font-medium mt-0.5 max-w-[140px] truncate"
+                            title={rec.alasan_pulang_cepat}
+                          >
+                            Pulang cepat: {rec.alasan_pulang_cepat}
+                          </div>
+                        )}
                       </td>
-                      <td className="py-2.5 px-3 font-medium text-slate-900">{rec.nama}</td>
-                      <td className="py-2.5 px-3 text-slate-600 whitespace-nowrap">{rec.kelas}</td>
-                      <td className="py-2.5 pl-3 text-right">
+                      <td className="py-2.5 pl-2 align-top text-right whitespace-nowrap">
                         <StatusBadge status={rec.status} />
                       </td>
                     </tr>

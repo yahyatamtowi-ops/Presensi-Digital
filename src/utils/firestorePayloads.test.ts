@@ -6,12 +6,22 @@ import {
   buildSchoolConfigCreatePayload,
   buildSchoolConfigUpdatePayload,
   buildStudentPayload,
+  buildTimetableConfigPayload,
   extractSchoolSettingsFromDoc,
+  extractTimetableConfigFromDoc,
+  mergeCloudTimetableConfigs,
   sanitizeOptionalHttpsUrl,
   studentDocId,
+  timetableConfigDocId,
   toSafeFirestoreDocId,
 } from './firestorePayloads';
-import type { AttendanceRecord, SchoolSettings, Student } from '../types';
+import type {
+  AttendanceRecord,
+  SchoolSettings,
+  Student,
+  TeacherSchedule,
+  TimetableConfig,
+} from '../types';
 
 const SAFE_ID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/;
 
@@ -170,4 +180,195 @@ describe('Firestore Payload Sanitization & Blueprint Compliance', () => {
       'https://script.google.com/macros/s/default/exec'
     );
   });
+
+  it('builds and extracts TimetableConfig payloads with bell settings, breaks, and per-day overrides', () => {
+    const configKey = '2026/2027__ganjil';
+    const docId = timetableConfigDocId(configKey);
+    assert.match(docId, SAFE_ID_PATTERN);
+
+    const cfg: TimetableConfig = {
+      tahun_ajaran: '2026/2027',
+      semester: 'ganjil',
+      jumlah_hari: 7,
+      jam_mulai_sekolah: '07:30',
+      durasi_jp_menit: 40,
+      jumlah_jp: 9,
+      istirahat: [
+        { id: 'brk_1', label: 'Istirahat 1', jam_mulai: '09:30', jam_selesai: '09:50' },
+        { id: 'brk_2', label: 'ISHOMA', jam_mulai: '11:50', jam_selesai: '12:30' },
+      ],
+      day_overrides: {
+        Jumat: {
+          enabled: true,
+          jam_mulai_sekolah: '07:30',
+          durasi_jp_menit: 35,
+          jumlah_jp: 5,
+          istirahat: [
+            { id: 'brk_jum_1', label: 'Istirahat Jumat', jam_mulai: '09:15', jam_selesai: '09:35' },
+          ],
+        },
+        Minggu: {
+          enabled: true,
+          jumlah_jp: 4,
+          istirahat: [
+            { id: 'brk_mgg_1', label: 'Istirahat Minggu', jam_mulai: '09:00', jam_selesai: '09:20' },
+          ],
+        },
+      },
+      custom_classes: ['XII IPA 1', 'XII IPS 2'],
+      bell_locked_by_admin: true,
+      cells: {
+        'Senin|1|XII IPA 1': {
+          mata_pelajaran: 'Matematika',
+          teacher_user_id: 'usr_guru_1',
+          teacher_name: 'Ibu Sari',
+        },
+      },
+      updated_at: '2026-08-10T08:00:00.000Z',
+    };
+
+    const payload = buildTimetableConfigPayload('sman1_kabun_shared_workspace', configKey, cfg, 'SERVER_TS');
+    // Strict allowlist check matching firestore.rules isValidTimetableConfig
+    const expectedKeys = [
+      'ownerId',
+      'id',
+      'tahun_ajaran',
+      'semester',
+      'jumlah_hari',
+      'jam_mulai_sekolah',
+      'durasi_jp_menit',
+      'jumlah_jp',
+      'istirahat',
+      'day_overrides',
+      'custom_classes',
+      'cells',
+      'bell_locked_by_admin',
+      'client_updated_at',
+      'updatedAt',
+    ].sort();
+    assert.deepEqual(Object.keys(payload).sort(), expectedKeys);
+    assert.equal(payload.jumlah_hari, 7);
+    assert.equal(payload.jam_mulai_sekolah, '07:30');
+    assert.equal(payload.durasi_jp_menit, 40);
+    assert.equal(payload.jumlah_jp, 9);
+    assert.equal(payload.bell_locked_by_admin, true);
+    assert.equal(payload.istirahat.length, 2);
+    assert.equal(payload.day_overrides.Jumat?.jumlah_jp, 5);
+    assert.equal(payload.day_overrides.Jumat?.durasi_jp_menit, 35);
+    assert.equal(payload.day_overrides.Minggu?.jumlah_jp, 4);
+    assert.equal('jam_mulai_sekolah' in (payload.day_overrides.Minggu || {}), false);
+
+    // Round-trip extraction back to TimetableConfig
+    const extracted = extractTimetableConfigFromDoc(payload as unknown as Record<string, unknown>, docId);
+    assert.ok(extracted);
+    assert.equal(extracted.configKey, configKey);
+    assert.equal(extracted.config.jumlah_hari, 7);
+    assert.equal(extracted.config.jam_mulai_sekolah, '07:30');
+    assert.equal(extracted.config.durasi_jp_menit, 40);
+    assert.equal(extracted.config.jumlah_jp, 9);
+    assert.equal(extracted.config.istirahat.length, 2);
+    assert.equal(extracted.config.istirahat[1].label, 'ISHOMA');
+    assert.equal(extracted.config.day_overrides?.Jumat?.enabled, true);
+    assert.equal(extracted.config.day_overrides?.Jumat?.jumlah_jp, 5);
+    assert.equal(extracted.config.day_overrides?.Jumat?.istirahat[0].jam_mulai, '09:15');
+    assert.equal(extracted.config.day_overrides?.Minggu?.enabled, true);
+    assert.equal(extracted.config.day_overrides?.Minggu?.jumlah_jp, 4);
+    assert.equal(extracted.config.bell_locked_by_admin, true);
+    assert.equal(extracted.config.updated_at, '2026-08-10T08:00:00.000Z');
+  });
+
+  it('merges cloud TimetableConfigs over default local state without losing bell/break settings when schedules sync', () => {
+    const configKey = '2026/2027__ganjil';
+    const schedules: TeacherSchedule[] = [
+      {
+        id: 'sch_1',
+        hari: 'Senin',
+        teacher_user_id: 'usr_g1',
+        teacher_name: 'Ibu Sari',
+        kelas: 'X IPA 1',
+        mata_pelajaran: 'Matematika',
+        jam_mulai: '07:30',
+        jam_selesai: '08:50',
+        tahun_ajaran: '2026/2027',
+        semester: 'ganjil',
+      },
+      {
+        id: 'sch_2',
+        hari: 'Jumat',
+        teacher_user_id: 'usr_g1',
+        teacher_name: 'Ibu Sari',
+        kelas: 'X IPA 1',
+        mata_pelajaran: 'Matematika',
+        jam_mulai: '07:30',
+        jam_selesai: '08:40',
+        tahun_ajaran: '2026/2027',
+        semester: 'ganjil',
+      },
+    ];
+
+    // Device B initially has only a default synthesized config (before cloud timetableConfigs arrive)
+    const staleLocal: Record<string, TimetableConfig> = {
+      [configKey]: {
+        tahun_ajaran: '2026/2027',
+        semester: 'ganjil',
+        jumlah_hari: 5,
+        jam_mulai_sekolah: '07:15',
+        durasi_jp_menit: 45,
+        jumlah_jp: 8,
+        istirahat: [
+          { id: 'def_1', label: 'Istirahat 1', jam_mulai: '09:30', jam_selesai: '09:45' },
+        ],
+        cells: {},
+      },
+    };
+
+    const cloudConfigs: Record<string, TimetableConfig> = {
+      [configKey]: {
+        tahun_ajaran: '2026/2027',
+        semester: 'ganjil',
+        jumlah_hari: 6,
+        jam_mulai_sekolah: '07:30',
+        durasi_jp_menit: 40,
+        jumlah_jp: 10,
+        istirahat: [
+          { id: 'c_1', label: 'Istirahat Pagi', jam_mulai: '09:30', jam_selesai: '09:50' },
+          { id: 'c_2', label: 'Istirahat Siang', jam_mulai: '11:50', jam_selesai: '12:30' },
+        ],
+        day_overrides: {
+          Jumat: {
+            enabled: true,
+            jam_mulai_sekolah: '07:30',
+            durasi_jp_menit: 35,
+            jumlah_jp: 5,
+            istirahat: [
+              { id: 'c_j1', label: 'Istirahat Jumat', jam_mulai: '09:15', jam_selesai: '09:35' },
+            ],
+          },
+        },
+        bell_locked_by_admin: true,
+        cells: {},
+        updated_at: '2026-08-12T09:00:00.000Z',
+      },
+    };
+
+    const merged = mergeCloudTimetableConfigs(staleLocal, cloudConfigs, schedules, '07:15', [
+      'X IPA 1',
+    ]);
+    const active = merged[configKey];
+    assert.ok(active);
+    assert.equal(active.jumlah_hari, 6);
+    assert.equal(active.jam_mulai_sekolah, '07:30');
+    assert.equal(active.durasi_jp_menit, 40);
+    assert.equal(active.jumlah_jp, 10);
+    assert.equal(active.istirahat.length, 2);
+    assert.equal(active.istirahat[0].label, 'Istirahat Pagi');
+    assert.equal(active.day_overrides?.Jumat?.enabled, true);
+    assert.equal(active.day_overrides?.Jumat?.jumlah_jp, 5);
+    assert.equal(active.day_overrides?.Jumat?.durasi_jp_menit, 35);
+    assert.equal(active.bell_locked_by_admin, true);
+    // And schedule cells are hydrated onto the synced bell grid
+    assert.equal(active.cells['Senin|1|X IPA 1']?.mata_pelajaran, 'Matematika');
+    assert.equal(active.cells['Jumat|1|X IPA 1']?.mata_pelajaran, 'Matematika');
+  });
 });
+

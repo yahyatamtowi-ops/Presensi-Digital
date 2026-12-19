@@ -3,15 +3,21 @@ import type {
   AttendanceRecord,
   AttendanceScheduleMode,
   AttendanceStatus,
+  CustomScheduleDay,
   DayOfWeek,
   LateCorrectionRequest,
   MasterSubject,
+  SchoolDayCount,
   SchoolSettings,
   SemesterKind,
   Student,
   SubjectAssignment,
   SubjectAttendanceRecord,
   TeacherSchedule,
+  TimetableBreak,
+  TimetableCellValue,
+  TimetableConfig,
+  TimetableDayOverride,
   UserAccount,
   UserRole,
 } from '../types';
@@ -23,6 +29,13 @@ import {
 } from './attendanceLogic';
 import { normalizeSemester } from './subjectAttendance';
 import { normalizeThemeId } from './themes';
+import {
+  CUSTOM_SCHEDULE_DAYS,
+  getTimetableConfigKey,
+  parseTimetableCellKey,
+  sanitizeTimetableConfigs,
+  syncTimetableConfigsFromSchedules,
+} from './timetableLogic';
 
 const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 const VALID_DAYS: ReadonlySet<DayOfWeek> = new Set([
@@ -451,3 +464,242 @@ export function extractSchoolSettingsFromDoc(
         : fallback.show_creator_credit !== false,
   };
 }
+
+export function timetableConfigDocId(configKey: string): string {
+  return toSafeFirestoreDocId(configKey, 'tt');
+}
+
+function sanitizeBreakListForFirestore(
+  breaks: TimetableBreak[] | undefined,
+  prefix: string
+): Array<{ id: string; label: string; jam_mulai: string; jam_selesai: string }> {
+  const out: Array<{ id: string; label: string; jam_mulai: string; jam_selesai: string }> = [];
+  if (!Array.isArray(breaks)) return out;
+  for (let idx = 0; idx < breaks.length && out.length < 10; idx++) {
+    const b = breaks[idx];
+    if (!b) continue;
+    const jm = normalizeTimeHHMM(b.jam_mulai, '');
+    const js = normalizeTimeHHMM(b.jam_selesai, '');
+    if (!jm || !js) continue;
+    out.push({
+      id: clampString(b.id, 64, `${prefix}_${idx + 1}`),
+      label: clampString(b.label, 64, `Istirahat ${idx + 1}`),
+      jam_mulai: jm,
+      jam_selesai: js,
+    });
+  }
+  return out;
+}
+
+export function buildTimetableConfigPayload<T>(
+  ownerId: string,
+  configKey: string,
+  config: TimetableConfig,
+  timestampValue: T
+) {
+  const tahunAjaran = clampString(resolveItemAcademicYear(config.tahun_ajaran), 32, '2026/2027');
+  const safeYear = tahunAjaran.length >= 4 ? tahunAjaran : '2026/2027';
+  const semester = normalizeSemester(config.semester, 'ganjil');
+  const rawKey = configKey.trim() || getTimetableConfigKey(safeYear, semester);
+  const safeId = clampString(rawKey, 64, getTimetableConfigKey(safeYear, semester));
+  const rawDays = Number(config.jumlah_hari);
+  const jumlahHari: SchoolDayCount = rawDays === 7 ? 7 : rawDays === 6 ? 6 : 5;
+  const jamMulai = normalizeTimeHHMM(config.jam_mulai_sekolah, '07:15');
+  const durasi = Math.max(15, Math.min(180, Math.round(Number(config.durasi_jp_menit) || 45)));
+  const jumlahJp = Math.max(1, Math.min(16, Math.round(Number(config.jumlah_jp) || 8)));
+  const istirahat = sanitizeBreakListForFirestore(config.istirahat, 'brk');
+
+  const dayOverrides: Record<
+    string,
+    {
+      enabled: boolean;
+      jam_mulai_sekolah?: string;
+      durasi_jp_menit?: number;
+      jumlah_jp: number;
+      istirahat: Array<{ id: string; label: string; jam_mulai: string; jam_selesai: string }>;
+    }
+  > = {};
+  if (config.day_overrides && typeof config.day_overrides === 'object') {
+    for (const day of CUSTOM_SCHEDULE_DAYS) {
+      const ov: TimetableDayOverride | undefined = config.day_overrides[day];
+      if (!ov || typeof ov !== 'object') continue;
+      const ovStart =
+        typeof ov.jam_mulai_sekolah === 'string'
+          ? normalizeTimeHHMM(ov.jam_mulai_sekolah, '')
+          : '';
+      const ovDurRaw = Number(ov.durasi_jp_menit);
+      const ovDur =
+        ov.durasi_jp_menit !== undefined && Number.isFinite(ovDurRaw)
+          ? Math.max(15, Math.min(180, Math.round(ovDurRaw)))
+          : undefined;
+      const entry: {
+        enabled: boolean;
+        jam_mulai_sekolah?: string;
+        durasi_jp_menit?: number;
+        jumlah_jp: number;
+        istirahat: Array<{ id: string; label: string; jam_mulai: string; jam_selesai: string }>;
+      } = {
+        enabled: Boolean(ov.enabled),
+        jumlah_jp: Math.max(1, Math.min(16, Math.round(Number(ov.jumlah_jp) || 6))),
+        istirahat: sanitizeBreakListForFirestore(ov.istirahat, `brk_${day.toLowerCase()}`),
+      };
+      if (ovStart) entry.jam_mulai_sekolah = ovStart;
+      if (ovDur !== undefined) entry.durasi_jp_menit = ovDur;
+      dayOverrides[day] = entry;
+    }
+  }
+
+  const customClasses: string[] = [];
+  if (Array.isArray(config.custom_classes)) {
+    const seen = new Set<string>();
+    for (const rawCls of config.custom_classes) {
+      if (customClasses.length >= 100) break;
+      const cls = clampString(rawCls, 64);
+      if (!cls || seen.has(cls)) continue;
+      seen.add(cls);
+      customClasses.push(cls);
+    }
+  }
+
+  const cells: Record<string, TimetableCellValue> = {};
+  if (config.cells && typeof config.cells === 'object') {
+    let cellCount = 0;
+    for (const [cellKey, cellVal] of Object.entries(config.cells)) {
+      if (cellCount >= 2000) break;
+      if (!parseTimetableCellKey(cellKey) || !cellVal) continue;
+      const mapel = clampString(cellVal.mata_pelajaran, 120);
+      if (!mapel) continue;
+      const tid = clampString(cellVal.teacher_user_id, 128);
+      const tname = clampString(cellVal.teacher_name, 160);
+      const nextCell: TimetableCellValue = { mata_pelajaran: mapel };
+      if (tid) nextCell.teacher_user_id = tid;
+      if (tname) nextCell.teacher_name = tname;
+      cells[cellKey] = nextCell;
+      cellCount += 1;
+    }
+  }
+
+  return {
+    ownerId,
+    id: safeId.length >= 4 ? safeId : getTimetableConfigKey(safeYear, semester),
+    tahun_ajaran: safeYear,
+    semester,
+    jumlah_hari: jumlahHari,
+    jam_mulai_sekolah: jamMulai,
+    durasi_jp_menit: durasi,
+    jumlah_jp: jumlahJp,
+    istirahat,
+    day_overrides: dayOverrides,
+    custom_classes: customClasses,
+    cells,
+    bell_locked_by_admin: Boolean(config.bell_locked_by_admin),
+    client_updated_at: clampString(config.updated_at || new Date().toISOString(), 64),
+    updatedAt: timestampValue,
+  };
+}
+
+function resolveFirestoreTimestampIso(value: unknown): string | undefined {
+  if (typeof value === 'string' && value.trim()) {
+    return value.trim();
+  }
+  if (
+    value &&
+    typeof value === 'object' &&
+    'toDate' in value &&
+    typeof (value as { toDate?: unknown }).toDate === 'function'
+  ) {
+    try {
+      const dt = (value as { toDate: () => Date }).toDate();
+      if (dt instanceof Date && Number.isFinite(dt.getTime())) {
+        return dt.toISOString();
+      }
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+export function extractTimetableConfigFromDoc(
+  data: Record<string, unknown>,
+  fallbackKey: string
+): { configKey: string; config: TimetableConfig } | null {
+  const rawKey =
+    typeof data.id === 'string' && data.id.trim()
+      ? data.id.trim()
+      : fallbackKey;
+  const resolvedUpdatedAt =
+    (typeof data.client_updated_at === 'string' && data.client_updated_at.trim()
+      ? data.client_updated_at.trim()
+      : undefined) ||
+    resolveFirestoreTimestampIso(data.updatedAt) ||
+    new Date().toISOString();
+
+  const sanitized = sanitizeTimetableConfigs({
+    [rawKey]: {
+      ...data,
+      updated_at: resolvedUpdatedAt,
+    },
+  });
+  const entries = Object.entries(sanitized);
+  if (entries.length === 0) return null;
+  const [configKey, config] = entries[0];
+
+  // Preserve custom day_overrides cleanly only when present
+  const cleanedOverrides = config.day_overrides
+    ? (Object.fromEntries(
+        CUSTOM_SCHEDULE_DAYS.filter((d) => Boolean(config.day_overrides?.[d])).map((d) => [
+          d,
+          config.day_overrides![d]!,
+        ])
+      ) as Partial<Record<CustomScheduleDay, TimetableDayOverride>>)
+    : undefined;
+
+  return {
+    configKey,
+    config: {
+      ...config,
+      ...(cleanedOverrides && Object.keys(cleanedOverrides).length > 0
+        ? { day_overrides: cleanedOverrides }
+        : {}),
+      updated_at: resolvedUpdatedAt,
+    },
+  };
+}
+
+/**
+ * Merges incoming Firestore TimetableConfigs into local state so bell settings
+ * (jumlah_hari, jam_mulai_sekolah, durasi_jp_menit, jumlah_jp, istirahat, day_overrides)
+ * sync automatically across devices while reconciling schedule cells cleanly.
+ */
+export function mergeCloudTimetableConfigs(
+  localConfigs: Record<string, TimetableConfig>,
+  cloudConfigs: Record<string, TimetableConfig>,
+  currentSchedules: TeacherSchedule[],
+  fallbackStart = '07:15',
+  canonicalClasses: string[] = []
+): Record<string, TimetableConfig> {
+  const merged: Record<string, TimetableConfig> = {
+    ...(localConfigs || {}),
+  };
+
+  for (const [key, cloudCfg] of Object.entries(cloudConfigs || {})) {
+    merged[key] = {
+      ...cloudCfg,
+      // Any config persisted to cloud by admin is authoritative for bell & break layout
+      bell_locked_by_admin: true,
+    };
+  }
+
+  if (currentSchedules.length === 0) {
+    return merged;
+  }
+
+  return syncTimetableConfigsFromSchedules(
+    merged,
+    currentSchedules,
+    fallbackStart,
+    canonicalClasses
+  );
+}
+
