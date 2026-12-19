@@ -10,7 +10,8 @@ import type {
 
 type TimetableCellEntry = TimetableConfig['cells'][string];
 import {
-  generateDailyTimeSlots,
+  generateTimeSlotsForDay,
+  getSchoolDaysForCount,
   makeTimetableCellKey,
 } from './timetableLogic';
 import { normalizeSemester } from './subjectAttendance';
@@ -358,14 +359,6 @@ export function parseTimetableMatrixRows(
   let parsedCount = 0;
   let skippedRows = 0;
 
-  // Build slot lookup from baseDraft in case list format provides start/end times instead of JP
-  const slotDefs = generateDailyTimeSlots({
-    jam_mulai_sekolah: baseDraft.jam_mulai_sekolah,
-    durasi_jp_menit: baseDraft.durasi_jp_menit,
-    jumlah_jp: baseDraft.jumlah_jp,
-    istirahat: baseDraft.istirahat,
-  }).filter((r) => r.kind === 'lesson');
-
   if (isListFormat) {
     let lastDay: DayOfWeek | null = null;
     for (let r = headerRowIdx + 1; r < rows.length; r++) {
@@ -398,13 +391,16 @@ export function parseTimetableMatrixRows(
           }
         }
         if (start && end) {
-          const matchedSlots = slotDefs.filter(
+          const daySlotDefs = generateTimeSlotsForDay(baseDraft, parsedDay).filter(
+            (slot) => slot.kind === 'lesson'
+          );
+          const matchedSlots = daySlotDefs.filter(
             (slot) => slot.jam_mulai >= start! && slot.jam_selesai <= end!
           );
           if (matchedSlots.length > 0) {
             jpNumbers = matchedSlots.map((s) => s.jamKe);
           } else {
-            const firstMatch = slotDefs.find((slot) => slot.jam_mulai === start);
+            const firstMatch = daySlotDefs.find((slot) => slot.jam_mulai === start);
             if (firstMatch) jpNumbers = [firstMatch.jamKe];
           }
         }
@@ -583,20 +579,12 @@ export function downloadTimetableMatrixTemplate(
     activeClasses.length > 0 ? activeClasses : ['X IPA 1', 'X IPA 2', 'XI IPA 1'];
   const sampleTeacherA = teachingAccounts[0]?.nama || 'Siti Aminah, S.Pd';
   const sampleTeacherB = teachingAccounts[1]?.nama || sampleTeacherA;
-  const rows = generateDailyTimeSlots({
-    jam_mulai_sekolah: draft.jam_mulai_sekolah,
-    durasi_jp_menit: draft.durasi_jp_menit,
-    jumlah_jp: draft.jumlah_jp,
-    istirahat: draft.istirahat,
-  });
-  const days: DayOfWeek[] =
-    draft.jumlah_hari === 6
-      ? ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu']
-      : ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat'];
+  const days = getSchoolDaysForCount(draft.jumlah_hari);
 
   const sheetData: Array<Record<string, string | number>> = [];
   days.forEach((day, dayIdx) => {
-    rows.forEach((slot) => {
+    const daySlots = generateTimeSlotsForDay(draft, day);
+    daySlots.forEach((slot) => {
       if (slot.kind === 'break') {
         const breakRow: Record<string, string | number> = {
           Hari: day,
@@ -751,15 +739,6 @@ export function parseTeacherScheduleRows(
       )
   );
 
-  const slotDefs = activeTimetableConfig
-    ? generateDailyTimeSlots({
-        jam_mulai_sekolah: activeTimetableConfig.jam_mulai_sekolah,
-        durasi_jp_menit: activeTimetableConfig.durasi_jp_menit,
-        jumlah_jp: activeTimetableConfig.jumlah_jp,
-        istirahat: activeTimetableConfig.istirahat,
-      }).filter((r) => r.kind === 'lesson')
-    : [];
-
   const validItems: ParsedTeacherScheduleInput[] = [];
   const invalidRows: Array<{ rowNumber: number; reason: string }> = [];
   let duplicateCount = 0;
@@ -847,12 +826,15 @@ export function parseTeacherScheduleRows(
       }
     }
 
-    if ((!jamMulai || !jamSelesai) && slotDefs.length > 0) {
+    if ((!jamMulai || !jamSelesai) && activeTimetableConfig) {
+      const daySlotDefs = generateTimeSlotsForDay(activeTimetableConfig, hari).filter(
+        (r) => r.kind === 'lesson'
+      );
       const jpRaw = readRowField(normalizedRow, ['jam_ke', 'jp', 'jam']);
       const jps = parseJpRange(jpRaw);
       if (jps.length > 0) {
-        const firstSlot = slotDefs.find((s) => s.jamKe === jps[0]);
-        const lastSlot = slotDefs.find((s) => s.jamKe === jps[jps.length - 1]);
+        const firstSlot = daySlotDefs.find((s) => s.jamKe === jps[0]);
+        const lastSlot = daySlotDefs.find((s) => s.jamKe === jps[jps.length - 1]);
         if (firstSlot && lastSlot) {
           jamMulai = firstSlot.jam_mulai;
           jamSelesai = lastSlot.jam_selesai;

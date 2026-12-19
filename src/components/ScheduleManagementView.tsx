@@ -32,8 +32,11 @@ import {
 import {
   createDefaultTimetableConfig,
   findSlotRangeLabelForSchedule,
-  generateDailyTimeSlots,
+  formatSchoolDayRangeLabel,
+  generateTimeSlotsForDay,
+  getEffectiveDayBellConfig,
   getSchoolDaysForCount,
+  SEVEN_SCHOOL_DAYS,
 } from '../utils/timetableLogic';
 import {
   isSameClassName,
@@ -194,10 +197,15 @@ export function ScheduleManagementView({
 
   const lessonSlots = useMemo(
     () =>
-      generateDailyTimeSlots(effectiveTimetable).filter(
+      generateTimeSlotsForDay(effectiveTimetable, schHari).filter(
         (s): s is Extract<TimetableTimeSlot, { kind: 'lesson' }> => s.kind === 'lesson'
       ),
-    [effectiveTimetable]
+    [effectiveTimetable, schHari]
+  );
+
+  const selectedDayBell = useMemo(
+    () => getEffectiveDayBellConfig(effectiveTimetable, schHari),
+    [effectiveTimetable, schHari]
   );
 
   const configuredSchoolDays = useMemo(
@@ -223,6 +231,13 @@ export function ScheduleManagementView({
       ),
     [schedules, settings.tahun_ajaran, activeSemester]
   );
+
+  const availableScheduleDays = useMemo<DayOfWeek[]>(() => {
+    const hasSunday =
+      effectiveTimetable.jumlah_hari === 7 ||
+      activeYearSchedules.some((s) => s.hari === 'Minggu');
+    return hasSunday ? [...SEVEN_SCHOOL_DAYS] : [...SCHOOL_DAYS];
+  }, [effectiveTimetable.jumlah_hari, activeYearSchedules]);
 
   // Count schedules per master subject
   const scheduleCountBySubject = useMemo(() => {
@@ -326,13 +341,17 @@ export function ScheduleManagementView({
   }
 
   // === Handlers: Teacher Schedule ===
-  function applySlotRange(startVal: string, endVal: string) {
+  function applySlotRange(
+    startVal: string,
+    endVal: string,
+    slotsSource: Array<Extract<TimetableTimeSlot, { kind: 'lesson' }>> = lessonSlots
+  ) {
     setSchStartJp(startVal);
     setSchEndJp(endVal);
     const sNum = Number(startVal);
     const eNum = Number(endVal || startVal);
-    const startSlot = lessonSlots.find((s) => s.jamKe === sNum);
-    const endSlot = lessonSlots.find((s) => s.jamKe === Math.max(sNum, eNum));
+    const startSlot = slotsSource.find((s) => s.jamKe === sNum);
+    const endSlot = slotsSource.find((s) => s.jamKe === Math.max(sNum, eNum));
     if (startSlot) {
       setSchJamMulai(startSlot.jam_mulai);
       setSchJamSelesai((endSlot ?? startSlot).jam_selesai);
@@ -341,7 +360,8 @@ export function ScheduleManagementView({
 
   function openAddScheduleModal() {
     setEditingSchedule(null);
-    setSchHari(filterHari !== 'ALL' ? filterHari : configuredSchoolDays[0] || 'Senin');
+    const initialHari = filterHari !== 'ALL' ? filterHari : configuredSchoolDays[0] || 'Senin';
+    setSchHari(initialHari);
     setSchTeacherId(
       filterTeacherId !== 'ALL'
         ? filterTeacherId
@@ -349,8 +369,11 @@ export function ScheduleManagementView({
     );
     setSchKelas(filterKelas !== 'ALL' ? filterKelas : scheduleClasses[0] || '');
     setSchMapel(masterSubjects[0]?.nama || '');
-    const firstSlot = lessonSlots[0];
-    const secondSlot = lessonSlots[1] ?? firstSlot;
+    const initialSlots = generateTimeSlotsForDay(effectiveTimetable, initialHari).filter(
+      (s): s is Extract<TimetableTimeSlot, { kind: 'lesson' }> => s.kind === 'lesson'
+    );
+    const firstSlot = initialSlots[0];
+    const secondSlot = initialSlots[1] ?? firstSlot;
     if (firstSlot) {
       setSchStartJp(String(firstSlot.jamKe));
       setSchEndJp(String(secondSlot.jamKe));
@@ -377,7 +400,8 @@ export function ScheduleManagementView({
     const matched = findSlotRangeLabelForSchedule(
       effectiveTimetable,
       sch.jam_mulai,
-      sch.jam_selesai
+      sch.jam_selesai,
+      sch.hari
     );
     setSchStartJp(matched ? String(matched.startJp) : '');
     setSchEndJp(matched ? String(matched.endJp) : '');
@@ -440,7 +464,7 @@ export function ScheduleManagementView({
               · Semester <strong className="text-slate-700">{formatSemesterLabel(activeSemester)}</strong>{' '}
               · {masterSubjects.length} mapel · {activeYearSchedules.length} jadwal aktif ·{' '}
               <span data-testid="jadwal-timetable-sync-summary" className="text-indigo-700 font-medium">
-                {effectiveTimetable.jumlah_hari === 6 ? 'Senin–Sabtu' : 'Senin–Jumat'} ·{' '}
+                {formatSchoolDayRangeLabel(effectiveTimetable.jumlah_hari)} ·{' '}
                 {effectiveTimetable.durasi_jp_menit} mnt/JP · {effectiveTimetable.istirahat.length} istirahat
               </span>
             </p>
@@ -670,7 +694,7 @@ export function ScheduleManagementView({
                     className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 focus:border-indigo-500 focus:outline-none"
                   >
                     <option value="ALL">Semua Hari</option>
-                    {SCHOOL_DAYS.map((day) => (
+                    {availableScheduleDays.map((day) => (
                       <option key={day} value={day}>
                         Hari {day}
                       </option>
@@ -732,7 +756,8 @@ export function ScheduleManagementView({
                         const slotBadge = findSlotRangeLabelForSchedule(
                           effectiveTimetable,
                           sch.jam_mulai,
-                          sch.jam_selesai
+                          sch.jam_selesai,
+                          sch.hari
                         );
                         return (
                         <tr key={sch.id} className="hover:bg-slate-50/70 transition-colors">
@@ -949,10 +974,35 @@ export function ScheduleManagementView({
                   <select
                     id="schedule-hari"
                     value={schHari}
-                    onChange={(e) => setSchHari(e.target.value as DayOfWeek)}
+                    onChange={(e) => {
+                      const nextHari = e.target.value as DayOfWeek;
+                      setSchHari(nextHari);
+                      if (schStartJp) {
+                        const nextDaySlots = generateTimeSlotsForDay(
+                          effectiveTimetable,
+                          nextHari
+                        ).filter(
+                          (s): s is Extract<TimetableTimeSlot, { kind: 'lesson' }> =>
+                            s.kind === 'lesson'
+                        );
+                        const clampedStart = Math.min(
+                          Number(schStartJp),
+                          nextDaySlots.length || 1
+                        );
+                        const clampedEnd = Math.min(
+                          Math.max(clampedStart, Number(schEndJp || schStartJp)),
+                          nextDaySlots.length || 1
+                        );
+                        applySlotRange(
+                          String(clampedStart),
+                          String(clampedEnd),
+                          nextDaySlots
+                        );
+                      }
+                    }}
                     className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
                   >
-                    {SCHOOL_DAYS.map((day) => (
+                    {availableScheduleDays.map((day) => (
                       <option key={day} value={day}>
                         {day}
                       </option>
@@ -1030,7 +1080,7 @@ export function ScheduleManagementView({
                 <div className="rounded-xl border border-indigo-200/70 bg-indigo-50/40 p-3 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] font-semibold text-indigo-900">
-                      Pilih Cepat Jam ke (Sinkron Pengaturan Jadwal · {effectiveTimetable.durasi_jp_menit} mnt/JP)
+                      Pilih Cepat Jam ke ({schHari} · {selectedDayBell.durasi_jp_menit} mnt/JP{selectedDayBell.isCustom ? ' · Jadwal Khusus' : ''})
                     </span>
                   </div>
                   <div className="grid grid-cols-2 gap-2.5">
@@ -1125,7 +1175,8 @@ export function ScheduleManagementView({
                       const matched = findSlotRangeLabelForSchedule(
                         effectiveTimetable,
                         e.target.value,
-                        schJamSelesai
+                        schJamSelesai,
+                        schHari
                       );
                       setSchStartJp(matched ? String(matched.startJp) : '');
                       setSchEndJp(matched ? String(matched.endJp) : '');
@@ -1150,7 +1201,8 @@ export function ScheduleManagementView({
                       const matched = findSlotRangeLabelForSchedule(
                         effectiveTimetable,
                         schJamMulai,
-                        e.target.value
+                        e.target.value,
+                        schHari
                       );
                       setSchStartJp(matched ? String(matched.startJp) : '');
                       setSchEndJp(matched ? String(matched.endJp) : '');

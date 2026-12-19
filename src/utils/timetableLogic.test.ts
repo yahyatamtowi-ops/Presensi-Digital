@@ -6,7 +6,11 @@ import {
   createDefaultTimetableConfig,
   detectTimetableTeacherConflicts,
   findSlotRangeLabelForSchedule,
+  formatSchoolDayRangeLabel,
   generateDailyTimeSlots,
+  generateTimeSlotsForDay,
+  getEffectiveDayBellConfig,
+  getEffectiveJumlahJpForDay,
   getSchoolDaysForCount,
   hydrateTimetableCellsFromSchedules,
   makeTimetableCellKey,
@@ -14,6 +18,8 @@ import {
   sanitizeTimetableConfigs,
   syncTimetableConfigsFromSchedules,
 } from './timetableLogic';
+import { generateTimetableMatrixPdf } from './timetablePdf';
+import { SEED_SETTINGS } from './seedData';
 import {
   deleteTeachingEntryBidirectional,
   getDateForDayInSameWeek,
@@ -999,6 +1005,187 @@ describe('Bidirectional Sync: Jadwal Pelajaran Guru <-> Menu Mapel Guru', () => 
       areTimetableConfigsEqual(firstCfg, { ...firstCfg, jam_mulai_sekolah: '07:30' }),
       false
     );
+  });
+
+  it('supports independent Jumlah Jam/Hari and Jam Istirahat for Jumat, Sabtu, and Minggu (7-day mode)', async () => {
+    assert.deepEqual(getSchoolDaysForCount(7), [
+      'Senin',
+      'Selasa',
+      'Rabu',
+      'Kamis',
+      'Jumat',
+      'Sabtu',
+      'Minggu',
+    ]);
+    assert.equal(formatSchoolDayRangeLabel(5), 'Senin–Jumat');
+    assert.equal(formatSchoolDayRangeLabel(6), 'Senin–Sabtu');
+    assert.equal(formatSchoolDayRangeLabel(7), 'Senin–Minggu');
+
+    const cfg = createDefaultTimetableConfig('2026/2027', 'ganjil', '07:15');
+    cfg.jumlah_hari = 7;
+    cfg.durasi_jp_menit = 45;
+    cfg.jumlah_jp = 8; // Senin–Kamis: 8 JP, 2 breaks (09:30-09:45, 12:00-12:30)
+    cfg.day_overrides = {
+      Jumat: {
+        enabled: true,
+        jam_mulai_sekolah: '07:15',
+        durasi_jp_menit: 40,
+        jumlah_jp: 5,
+        istirahat: [
+          { id: 'brk_jumat_1', label: 'Istirahat Jumat', jam_mulai: '09:15', jam_selesai: '09:35' },
+        ],
+      },
+      Sabtu: {
+        enabled: true,
+        jam_mulai_sekolah: '07:30',
+        durasi_jp_menit: 40,
+        jumlah_jp: 6,
+        istirahat: [
+          { id: 'brk_sabtu_1', label: 'Istirahat Sabtu', jam_mulai: '09:30', jam_selesai: '09:50' },
+        ],
+      },
+      Minggu: {
+        enabled: true,
+        jam_mulai_sekolah: '08:00',
+        durasi_jp_menit: 45,
+        jumlah_jp: 4,
+        istirahat: [
+          { id: 'brk_minggu_1', label: 'Istirahat Minggu', jam_mulai: '09:30', jam_selesai: '09:45' },
+        ],
+      },
+    };
+
+    // Senin uses standard 8 JP + 2 breaks
+    const seninSlots = generateTimeSlotsForDay(cfg, 'Senin');
+    assert.equal(
+      seninSlots.filter((s) => s.kind === 'lesson').length,
+      8
+    );
+    assert.equal(
+      seninSlots.filter((s) => s.kind === 'break').length,
+      2
+    );
+    assert.equal(getEffectiveDayBellConfig(cfg, 'Senin').isCustom, false);
+
+    // Jumat uses 5 JP (40 mnt/JP) + 1 break (09:15-09:35)
+    // JP1 07:15-07:55, JP2 07:55-08:35, JP3 08:35-09:15, Break 09:15-09:35, JP4 09:35-10:15, JP5 10:15-10:55
+    const jumatSlots = generateTimeSlotsForDay(cfg, 'Jumat');
+    const jumatLessons = jumatSlots.filter((s) => s.kind === 'lesson');
+    const jumatBreaks = jumatSlots.filter((s) => s.kind === 'break');
+    assert.equal(jumatLessons.length, 5);
+    assert.equal(jumatBreaks.length, 1);
+    assert.equal(jumatLessons[0]?.jam_mulai, '07:15');
+    assert.equal(jumatLessons[0]?.jam_selesai, '07:55');
+    assert.equal(jumatLessons[2]?.jam_selesai, '09:15');
+    assert.equal(jumatBreaks[0]?.jam_mulai, '09:15');
+    assert.equal(jumatBreaks[0]?.jam_selesai, '09:35');
+    assert.equal(jumatLessons[3]?.jam_mulai, '09:35');
+    assert.equal(jumatLessons[4]?.jam_selesai, '10:55');
+    assert.equal(getEffectiveJumlahJpForDay(cfg, 'Jumat'), 5);
+
+    // Sabtu uses 6 JP (starting 07:30, 40 mnt/JP) + 1 break 09:30-09:50
+    const sabtuLessons = generateTimeSlotsForDay(cfg, 'Sabtu').filter((s) => s.kind === 'lesson');
+    assert.equal(sabtuLessons.length, 6);
+    assert.equal(sabtuLessons[0]?.jam_mulai, '07:30');
+    assert.equal(sabtuLessons[3]?.jam_mulai, '09:50');
+
+    // Minggu uses 4 JP (starting 08:00, 45 mnt/JP) + 1 break 09:30-09:45
+    const mingguLessons = generateTimeSlotsForDay(cfg, 'Minggu').filter((s) => s.kind === 'lesson');
+    assert.equal(mingguLessons.length, 4);
+    assert.equal(mingguLessons[0]?.jam_mulai, '08:00');
+    assert.equal(mingguLessons[2]?.jam_mulai, '09:45');
+    assert.equal(mingguLessons[3]?.jam_selesai, '11:15');
+
+    // Fill cells across Jumat (spanning break 3->4), Sabtu, Minggu, plus an out-of-range cell at Jumat JP 6
+    cfg.cells = {
+      [makeTimetableCellKey('Jumat', 3, 'X IPA 1')]: {
+        mata_pelajaran: 'Matematika',
+        teacher_user_id: 'usr_g1',
+        teacher_name: 'Ibu Ani',
+      },
+      [makeTimetableCellKey('Jumat', 4, 'X IPA 1')]: {
+        mata_pelajaran: 'Matematika',
+        teacher_user_id: 'usr_g1',
+        teacher_name: 'Ibu Ani',
+      },
+      // Out-of-bounds for Jumat (only 5 JP): must be ignored by schedule export & conflict detector!
+      [makeTimetableCellKey('Jumat', 6, 'X IPA 1')]: {
+        mata_pelajaran: 'Fisika',
+        teacher_user_id: 'usr_g1',
+        teacher_name: 'Ibu Ani',
+      },
+      [makeTimetableCellKey('Jumat', 6, 'X IPA 2')]: {
+        mata_pelajaran: 'Fisika',
+        teacher_user_id: 'usr_g1',
+        teacher_name: 'Ibu Ani',
+      },
+      [makeTimetableCellKey('Minggu', 1, 'X IPA 1')]: {
+        mata_pelajaran: 'Kajian Keagamaan',
+        teacher_user_id: 'usr_g2',
+        teacher_name: 'Pak Budi',
+      },
+      [makeTimetableCellKey('Minggu', 2, 'X IPA 1')]: {
+        mata_pelajaran: 'Kajian Keagamaan',
+        teacher_user_id: 'usr_g2',
+        teacher_name: 'Pak Budi',
+      },
+    };
+
+    // Out-of-bounds JP 6 on Jumat must NOT trigger conflict
+    assert.equal(detectTimetableTeacherConflicts(cfg, ['X IPA 1', 'X IPA 2']).length, 0);
+
+    // Exported schedules split across Jumat's custom break (09:15-09:35) and emit Minggu's custom times (08:00-09:30)
+    const exported = buildTeacherSchedulesFromTimetable(cfg, ['X IPA 1', 'X IPA 2']);
+    const jumatSchedules = exported.filter((s) => s.hari === 'Jumat');
+    assert.equal(jumatSchedules.length, 2);
+    assert.equal(jumatSchedules[0]?.jam_mulai, '08:35');
+    assert.equal(jumatSchedules[0]?.jam_selesai, '09:15');
+    assert.equal(jumatSchedules[1]?.jam_mulai, '09:35');
+    assert.equal(jumatSchedules[1]?.jam_selesai, '10:15');
+
+    const mingguSchedules = exported.filter((s) => s.hari === 'Minggu');
+    assert.equal(mingguSchedules.length, 1);
+    assert.equal(mingguSchedules[0]?.jam_mulai, '08:00');
+    assert.equal(mingguSchedules[0]?.jam_selesai, '09:30');
+
+    // Day-aware slot range label lookup
+    assert.equal(
+      findSlotRangeLabelForSchedule(cfg, '09:35', '10:15', 'Jumat')?.label,
+      'Jam ke-4'
+    );
+    assert.equal(
+      findSlotRangeLabelForSchedule(cfg, '08:00', '09:30', 'Minggu')?.label,
+      'Jam ke-1–2'
+    );
+
+    // Sanitization & equality preserve day_overrides and jumlah_hari = 7
+    const sanitized = sanitizeTimetableConfigs({ '2026/2027__ganjil': cfg });
+    const cleanCfg = sanitized['2026/2027__ganjil'];
+    assert.equal(cleanCfg.jumlah_hari, 7);
+    assert.equal(cleanCfg.day_overrides?.Jumat?.jumlah_jp, 5);
+    assert.equal(cleanCfg.day_overrides?.Sabtu?.jumlah_jp, 6);
+    assert.equal(cleanCfg.day_overrides?.Minggu?.jumlah_jp, 4);
+    assert.equal(areTimetableConfigsEqual(cfg, cleanCfg), true);
+
+    const modifiedOverride = {
+      ...cleanCfg,
+      day_overrides: {
+        ...cleanCfg.day_overrides,
+        Jumat: { ...cleanCfg.day_overrides!.Jumat!, jumlah_jp: 6 },
+      },
+    };
+    assert.equal(areTimetableConfigsEqual(cleanCfg, modifiedOverride), false);
+
+    // PDF export succeeds cleanly with custom per-day slots (5 JP Jumat, 6 JP Sabtu, 4 JP Minggu)
+    const pdfRes = await generateTimetableMatrixPdf({
+      settings: { ...SEED_SETTINGS, logo_sekolah: '', logo_provinsi: '' },
+      config: cleanCfg,
+      visibleDays: getSchoolDaysForCount(7),
+      activeClasses: ['X IPA 1', 'X IPA 2'],
+      filterDayLabel: 'Semua Hari (Senin–Minggu)',
+    });
+    assert.ok(pdfRes.blob.size > 1000);
+    assert.match(pdfRes.filename, /^Jadwal_Mata_Pelajaran_TA_.*\.pdf$/);
   });
 });
 

@@ -6,6 +6,45 @@
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <script>
+      (function () {
+        try {
+          var desc = Object.getOwnPropertyDescriptor(window, 'fetch');
+          if (desc && typeof desc.get === 'function' && !desc.set && desc.configurable) {
+            Object.defineProperty(window, 'fetch', {
+              configurable: true,
+              enumerable: Boolean(desc.enumerable),
+              get: desc.get,
+              set: function () {},
+            });
+          }
+        } catch (e) {}
+
+        var isExtensionSource = function (src) {
+          return typeof src === 'string' && /^(chrome|moz|safari|safari-web|edge)-extension:\/\//i.test(src);
+        };
+
+        window.addEventListener(
+          'error',
+          function (event) {
+            var filename = event && event.filename;
+            var stack = event && event.error && event.error.stack;
+            var fromExtension =
+              isExtensionSource(filename) ||
+              (typeof stack === 'string' &&
+                /(chrome|moz|safari|safari-web|edge)-extension:\/\//i.test(stack) &&
+                !stack.includes(window.location.origin));
+            if (fromExtension) {
+              event.preventDefault();
+              if (typeof event.stopImmediatePropagation === 'function') {
+                event.stopImmediatePropagation();
+              }
+            }
+          },
+          true
+        );
+      })();
+    </script>
     <title>Presensi Digital — SMA Negeri 1 Kabun</title>
     <link rel="icon" type="image/png" href="/assets/aistudio/LOGO_SMANSA_3D_d5e941c9.png" />
     <meta name="description" content="Aplikasi Presensi Digital siswa berbasis scan QR Code Kartu Tanda Siswa dengan sinkronisasi Google Sheets dan Cloud Firebase." />

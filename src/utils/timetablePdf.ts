@@ -5,7 +5,10 @@ import { drawOfficialPdfHeader } from './pdfLetterhead';
 import { DEFAULT_APP_NAME, DEFAULT_SCHOOL_LOGO } from './seedData';
 import { formatSemesterLabel } from './subjectAttendance';
 import {
-  generateDailyTimeSlots,
+  CUSTOM_SCHEDULE_DAYS,
+  formatSchoolDayRangeLabel,
+  generateTimeSlotsForDay,
+  getEffectiveJumlahJpForDay,
   makeTimetableCellKey,
 } from './timetableLogic';
 
@@ -109,15 +112,19 @@ export async function generateTimetableMatrixPdf(params: {
     loadImageAsDataUrlAndDims(settings.logo_sekolah || DEFAULT_SCHOOL_LOGO),
   ]);
   const semesterLabel = formatSemesterLabel(config.semester);
-  const dayModeLabel =
-    config.jumlah_hari === 6 ? '6 Hari (Senin–Sabtu)' : '5 Hari (Senin–Jumat)';
-  const dailySlots = generateDailyTimeSlots(config);
+  const dayModeLabel = `${config.jumlah_hari} Hari (${formatSchoolDayRangeLabel(config.jumlah_hari)})`;
+  const customDaysNote = CUSTOM_SCHEDULE_DAYS.filter(
+    (d) => config.day_overrides?.[d]?.enabled
+  )
+    .map((d) => `${d} ${getEffectiveJumlahJpForDay(config, d)} JP`)
+    .join(', ');
   const classGroups = chunkTimetableClasses(activeClasses);
 
   function drawHeaderBanner(groupIdx: number, totalGroups: number): number {
     const groupNote =
       totalGroups > 1 ? ` · BAGIAN ${groupIdx + 1}/${totalGroups}` : '';
     const filterInfo = filterDayLabel ? ` · Filter: ${filterDayLabel}` : '';
+    const customInfo = customDaysNote ? ` · Khusus: ${customDaysNote}` : '';
     return drawOfficialPdfHeader({
       doc,
       settings,
@@ -126,7 +133,7 @@ export async function generateTimetableMatrixPdf(params: {
       marginX,
       documentTitle: `JADWAL MATA PELAJARAN${groupNote}`,
       subtitleLines: [
-        `Tahun Ajaran ${config.tahun_ajaran} · Semester ${semesterLabel} · ${dayModeLabel} · ${config.durasi_jp_menit} Menit/JP · Mulai ${config.jam_mulai_sekolah}${filterInfo}`,
+        `Tahun Ajaran ${config.tahun_ajaran} · Semester ${semesterLabel} · ${dayModeLabel} · ${config.durasi_jp_menit} Menit/JP · Mulai ${config.jam_mulai_sekolah}${customInfo}${filterInfo}`,
       ],
       provinceLogo,
       schoolLogo,
@@ -167,7 +174,8 @@ export async function generateTimetableMatrixPdf(params: {
     y = drawTableHeader(cols, y);
 
     visibleDays.forEach((hari, dayIdx) => {
-      dailySlots.forEach((slot, slotIdx) => {
+      const daySlots = generateTimeSlotsForDay(config, hari);
+      daySlots.forEach((slot, slotIdx) => {
         const rowH = slot.kind === 'break' ? breakRowH : lessonRowH;
 
         if (y + rowH > footerGuardY) {

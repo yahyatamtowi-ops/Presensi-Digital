@@ -1,4 +1,5 @@
 import type {
+  CustomScheduleDay,
   DayOfWeek,
   SchoolDayCount,
   SemesterKind,
@@ -6,6 +7,7 @@ import type {
   TimetableBreak,
   TimetableCellValue,
   TimetableConfig,
+  TimetableDayOverride,
   TimetableTimeSlot,
 } from '../types';
 import {
@@ -37,6 +39,22 @@ export const SIX_SCHOOL_DAYS: DayOfWeek[] = [
   'Sabtu',
 ];
 
+export const SEVEN_SCHOOL_DAYS: DayOfWeek[] = [
+  'Senin',
+  'Selasa',
+  'Rabu',
+  'Kamis',
+  'Jumat',
+  'Sabtu',
+  'Minggu',
+];
+
+export const CUSTOM_SCHEDULE_DAYS: CustomScheduleDay[] = [
+  'Jumat',
+  'Sabtu',
+  'Minggu',
+];
+
 export const DEFAULT_TIMETABLE_CLASSES = [
   'X IPA 1',
   'X IPA 2',
@@ -44,8 +62,133 @@ export const DEFAULT_TIMETABLE_CLASSES = [
   'XII IPA 1',
 ];
 
+export function isCustomScheduleDay(hari: DayOfWeek): hari is CustomScheduleDay {
+  return hari === 'Jumat' || hari === 'Sabtu' || hari === 'Minggu';
+}
+
 export function getSchoolDaysForCount(count: SchoolDayCount): DayOfWeek[] {
+  if (count === 7) return [...SEVEN_SCHOOL_DAYS];
   return count === 6 ? [...SIX_SCHOOL_DAYS] : [...FIVE_SCHOOL_DAYS];
+}
+
+export function formatSchoolDayRangeLabel(count: SchoolDayCount): string {
+  if (count === 7) return 'Senin–Minggu';
+  return count === 6 ? 'Senin–Sabtu' : 'Senin–Jumat';
+}
+
+export function cloneDayOverrides(
+  overrides?: Partial<Record<CustomScheduleDay, TimetableDayOverride>>
+): Partial<Record<CustomScheduleDay, TimetableDayOverride>> | undefined {
+  if (!overrides) return undefined;
+  const out: Partial<Record<CustomScheduleDay, TimetableDayOverride>> = {};
+  let hasAny = false;
+  for (const day of CUSTOM_SCHEDULE_DAYS) {
+    const ov = overrides[day];
+    if (!ov) continue;
+    hasAny = true;
+    out[day] = {
+      enabled: Boolean(ov.enabled),
+      ...(ov.jam_mulai_sekolah ? { jam_mulai_sekolah: ov.jam_mulai_sekolah } : {}),
+      ...(ov.durasi_jp_menit !== undefined ? { durasi_jp_menit: ov.durasi_jp_menit } : {}),
+      jumlah_jp: Math.max(1, Math.min(16, Math.round(Number(ov.jumlah_jp) || 6))),
+      istirahat: (ov.istirahat || []).map((b) => ({ ...b })),
+    };
+  }
+  return hasAny ? out : undefined;
+}
+
+export function createDefaultDayOverride(
+  base: Pick<
+    TimetableConfig,
+    'jam_mulai_sekolah' | 'durasi_jp_menit' | 'jumlah_jp' | 'istirahat'
+  >,
+  hari: CustomScheduleDay
+): TimetableDayOverride {
+  const firstBreak = base.istirahat?.[0];
+  const daySlug = hari.toLowerCase();
+  const defaultBreak: TimetableBreak = firstBreak
+    ? {
+        id: `brk_${daySlug}_1`,
+        label: firstBreak.label || 'Istirahat 1',
+        jam_mulai: firstBreak.jam_mulai,
+        jam_selesai: firstBreak.jam_selesai,
+      }
+    : {
+        id: `brk_${daySlug}_1`,
+        label: 'Istirahat 1',
+        jam_mulai: '09:30',
+        jam_selesai: '09:45',
+      };
+
+  return {
+    enabled: true,
+    jam_mulai_sekolah: base.jam_mulai_sekolah,
+    durasi_jp_menit: base.durasi_jp_menit,
+    jumlah_jp: Math.max(1, Math.min(16, Math.min(base.jumlah_jp, 6))),
+    istirahat: [defaultBreak],
+  };
+}
+
+export interface EffectiveDayBellConfig {
+  jam_mulai_sekolah: string;
+  durasi_jp_menit: number;
+  jumlah_jp: number;
+  istirahat: TimetableBreak[];
+  isCustom: boolean;
+}
+
+export function getEffectiveDayBellConfig(
+  config: Pick<
+    TimetableConfig,
+    'jam_mulai_sekolah' | 'durasi_jp_menit' | 'jumlah_jp' | 'istirahat' | 'day_overrides'
+  >,
+  hari?: DayOfWeek
+): EffectiveDayBellConfig {
+  if (hari && isCustomScheduleDay(hari)) {
+    const ov = config.day_overrides?.[hari];
+    if (ov?.enabled) {
+      return {
+        jam_mulai_sekolah: normalizeTimeHHMM(
+          ov.jam_mulai_sekolah || config.jam_mulai_sekolah,
+          config.jam_mulai_sekolah
+        ),
+        durasi_jp_menit: Math.max(
+          15,
+          Math.min(180, Math.round(Number(ov.durasi_jp_menit ?? config.durasi_jp_menit) || 45))
+        ),
+        jumlah_jp: Math.max(1, Math.min(16, Math.round(Number(ov.jumlah_jp) || 6))),
+        istirahat: ov.istirahat || [],
+        isCustom: true,
+      };
+    }
+  }
+  return {
+    jam_mulai_sekolah: config.jam_mulai_sekolah,
+    durasi_jp_menit: config.durasi_jp_menit,
+    jumlah_jp: config.jumlah_jp,
+    istirahat: config.istirahat || [],
+    isCustom: false,
+  };
+}
+
+export function getEffectiveJumlahJpForDay(
+  config: Pick<
+    TimetableConfig,
+    'jam_mulai_sekolah' | 'durasi_jp_menit' | 'jumlah_jp' | 'istirahat' | 'day_overrides'
+  >,
+  hari: DayOfWeek
+): number {
+  return getEffectiveDayBellConfig(config, hari).jumlah_jp;
+}
+
+export function generateTimeSlotsForDay(
+  config: Pick<
+    TimetableConfig,
+    'jam_mulai_sekolah' | 'durasi_jp_menit' | 'jumlah_jp' | 'istirahat' | 'day_overrides'
+  >,
+  hari: DayOfWeek
+): TimetableTimeSlot[] {
+  return generateDailyTimeSlots(getEffectiveDayBellConfig(config, hari));
 }
 
 export function formatMinutesToHHMM(totalMinutes: number): string {
@@ -265,7 +408,8 @@ export function detectTimetableTeacherConflicts(
   }
 
   for (const hari of days) {
-    for (let jp = 1; jp <= config.jumlah_jp; jp++) {
+    const dayMaxJp = getEffectiveJumlahJpForDay(config, hari);
+    for (let jp = 1; jp <= dayMaxJp; jp++) {
       const byTeacher = new Map<
         string,
         { rawId: string; name: string; classes: string[] }
@@ -312,13 +456,13 @@ export function buildTeacherSchedulesFromTimetable(
   activeClasses: string[]
 ): TeacherSchedule[] {
   const days = getSchoolDaysForCount(config.jumlah_hari);
-  const slots = generateDailyTimeSlots(config);
   const tahunAjaran = resolveItemAcademicYear(config.tahun_ajaran);
   const semester = normalizeSemester(config.semester);
 
   const out: TeacherSchedule[] = [];
 
   for (const hari of days) {
+    const slots = generateTimeSlotsForDay(config, hari);
     for (const kelas of activeClasses) {
       let currentBlock: {
         mata_pelajaran: string;
@@ -717,7 +861,8 @@ export function alignTimetableBellScheduleToSchedules(
       (s) =>
         resolveItemAcademicYear(s.tahun_ajaran) === tahunAjaran &&
         (!s.semester || normalizeSemester(s.semester) === semester) &&
-        validDays.has(s.hari)
+        validDays.has(s.hari) &&
+        !getEffectiveDayBellConfig(config, s.hari).isCustom
     )
     .map((sch) => {
       const schStart = parseTimeToMinutes(normalizeTimeHHMM(sch.jam_mulai, ''));
@@ -969,17 +1114,54 @@ export function hydrateTimetableCellsFromSchedules(
         a.sch.kelas.localeCompare(b.sch.kelas)
     );
 
-  const maxScheduleEnd = scoped.reduce(
-    (max, item) => Math.max(max, item.schEnd),
+  // Expand base jumlah_jp only for days following the standard Senin–Kamis schedule,
+  // and expand each custom day's jumlah_jp independently if a schedule runs later on that day.
+  const maxBaseScheduleEnd = scoped.reduce(
+    (max, item) =>
+      getEffectiveDayBellConfig(alignedConfig, item.sch.hari).isCustom
+        ? max
+        : Math.max(max, item.schEnd),
     0
   );
-  const effectiveJumlahJp = computeRequiredJumlahJp(alignedConfig, maxScheduleEnd);
-  const lessonSlots = generateDailyTimeSlots({
+  const effectiveJumlahJp = computeRequiredJumlahJp(alignedConfig, maxBaseScheduleEnd);
+
+  let nextDayOverrides = cloneDayOverrides(alignedConfig.day_overrides);
+  if (nextDayOverrides) {
+    for (const customDay of CUSTOM_SCHEDULE_DAYS) {
+      const ov = nextDayOverrides[customDay];
+      if (!ov?.enabled) continue;
+      const maxCustomEnd = scoped.reduce(
+        (max, item) => (item.sch.hari === customDay ? Math.max(max, item.schEnd) : max),
+        0
+      );
+      if (maxCustomEnd > 0) {
+        const effDayBell = getEffectiveDayBellConfig(alignedConfig, customDay);
+        const reqJp = computeRequiredJumlahJp(effDayBell, maxCustomEnd);
+        if (reqJp > ov.jumlah_jp) {
+          nextDayOverrides[customDay] = { ...ov, jumlah_jp: reqJp };
+        }
+      }
+    }
+  }
+
+  const effectiveConfigForSlots: TimetableConfig = {
     ...alignedConfig,
     jumlah_jp: effectiveJumlahJp,
-  }).filter(
-    (s): s is Extract<TimetableTimeSlot, { kind: 'lesson' }> => s.kind === 'lesson'
-  );
+    ...(nextDayOverrides ? { day_overrides: nextDayOverrides } : {}),
+  };
+
+  const lessonSlotsByDay = new Map<
+    DayOfWeek,
+    Array<Extract<TimetableTimeSlot, { kind: 'lesson' }>>
+  >();
+  for (const d of getSchoolDaysForCount(effectiveConfigForSlots.jumlah_hari)) {
+    lessonSlotsByDay.set(
+      d,
+      generateTimeSlotsForDay(effectiveConfigForSlots, d).filter(
+        (s): s is Extract<TimetableTimeSlot, { kind: 'lesson' }> => s.kind === 'lesson'
+      )
+    );
+  }
 
   const nextCells: Record<string, TimetableCellValue> = overwriteExisting
     ? {}
@@ -1056,12 +1238,13 @@ export function hydrateTimetableCellsFromSchedules(
     }
 
     const teacherKey = sch.teacher_user_id.trim().toLowerCase();
+    const dayLessonSlots = lessonSlotsByDay.get(sch.hari) || [];
     const candidateSlots: Array<{
       slot: Extract<TimetableTimeSlot, { kind: 'lesson' }>;
       overlap: number;
     }> = [];
 
-    for (const slot of lessonSlots) {
+    for (const slot of dayLessonSlots) {
       const slotStart = parseTimeToMinutes(slot.jam_mulai);
       const slotEnd = parseTimeToMinutes(slot.jam_selesai);
       if (slotStart === null || slotEnd === null) continue;
@@ -1107,9 +1290,9 @@ export function hydrateTimetableCellsFromSchedules(
     // Fallback: if schedule time fell outside/between configured slots or was shifted off a
     // non-overlapping boundary collision, pick the nearest chronological slot without causing
     // a false teacher collision.
-    if (!placedAny && lessonSlots.length > 0) {
+    if (!placedAny && dayLessonSlots.length > 0) {
       const schMid = (schStart + schEnd) / 2;
-      const ranked = lessonSlots
+      const ranked = dayLessonSlots
         .map((slot) => {
           const slotStart = parseTimeToMinutes(slot.jam_mulai) ?? 0;
           const slotEnd = parseTimeToMinutes(slot.jam_selesai) ?? slotStart;
@@ -1155,8 +1338,7 @@ export function hydrateTimetableCellsFromSchedules(
   }
 
   return {
-    ...alignedConfig,
-    jumlah_jp: effectiveJumlahJp,
+    ...effectiveConfigForSlots,
     custom_classes: Array.from(extraClassesMap.values()).sort((a, b) =>
       a.localeCompare(b)
     ),
@@ -1198,6 +1380,40 @@ export function areTimetableConfigsEqual(
       breaksA[i].jam_selesai !== breaksB[i].jam_selesai
     ) {
       return false;
+    }
+  }
+
+  // Compare per-day overrides (Jumat, Sabtu, Minggu)
+  for (const day of CUSTOM_SCHEDULE_DAYS) {
+    const ovA = a.day_overrides?.[day];
+    const ovB = b.day_overrides?.[day];
+    const enA = Boolean(ovA?.enabled);
+    const enB = Boolean(ovB?.enabled);
+    if (enA !== enB) return false;
+    if (!enA && !enB) {
+      if (Boolean(ovA) !== Boolean(ovB)) return false;
+      if (!ovA || !ovB) continue;
+    }
+    if (!ovA || !ovB) return false;
+    if (
+      ovA.jumlah_jp !== ovB.jumlah_jp ||
+      (ovA.jam_mulai_sekolah || '') !== (ovB.jam_mulai_sekolah || '') ||
+      (ovA.durasi_jp_menit ?? null) !== (ovB.durasi_jp_menit ?? null)
+    ) {
+      return false;
+    }
+    const oBrkA = ovA.istirahat || [];
+    const oBrkB = ovB.istirahat || [];
+    if (oBrkA.length !== oBrkB.length) return false;
+    for (let i = 0; i < oBrkA.length; i++) {
+      if (
+        oBrkA[i].id !== oBrkB[i].id ||
+        oBrkA[i].label !== oBrkB[i].label ||
+        oBrkA[i].jam_mulai !== oBrkB[i].jam_mulai ||
+        oBrkA[i].jam_selesai !== oBrkB[i].jam_selesai
+      ) {
+        return false;
+      }
     }
   }
 
@@ -1279,6 +1495,9 @@ export function syncTimetableConfigsFromSchedules(
           tahun_ajaran: meta.tahun_ajaran,
           semester: meta.semester,
           istirahat: existing.istirahat.map((b) => ({ ...b })),
+          ...(existing.day_overrides
+            ? { day_overrides: cloneDayOverrides(existing.day_overrides) }
+            : {}),
           custom_classes: [...(existing.custom_classes || [])],
           cells: { ...existing.cells },
         }
@@ -1294,12 +1513,15 @@ export function syncTimetableConfigsFromSchedules(
         (!s.semester || normalizeSemester(s.semester, 'ganjil') === meta.semester)
     );
 
-    // Automatically expand to 6 days if a Saturday schedule exists for this period
+    // Automatically expand school day count if a Saturday or Sunday schedule exists for this period
+    const hasSundaySchedule = matchingSchedules.some((s) => s.hari === 'Minggu');
     const hasSaturdaySchedule = matchingSchedules.some((s) => s.hari === 'Sabtu');
     const adjustedBase: TimetableConfig =
-      hasSaturdaySchedule && base.jumlah_hari !== 6
-        ? { ...base, jumlah_hari: 6 }
-        : base;
+      hasSundaySchedule && base.jumlah_hari < 7
+        ? { ...base, jumlah_hari: 7 }
+        : hasSaturdaySchedule && base.jumlah_hari < 6
+          ? { ...base, jumlah_hari: 6 }
+          : base;
 
     // Rebuild all teacher-assigned cells from TeacherSchedules
     const hydrated = hydrateTimetableCellsFromSchedules(
@@ -1404,18 +1626,20 @@ export function renameSubjectInTimetableConfigs(
 export function findSlotRangeLabelForSchedule(
   config: Pick<
     TimetableConfig,
-    'jam_mulai_sekolah' | 'durasi_jp_menit' | 'jumlah_jp' | 'istirahat'
+    'jam_mulai_sekolah' | 'durasi_jp_menit' | 'jumlah_jp' | 'istirahat' | 'day_overrides'
   >,
   jamMulai: string,
-  jamSelesai: string
+  jamSelesai: string,
+  hari?: DayOfWeek
 ): { startJp: number; endJp: number; label: string } | null {
   const schStart = parseTimeToMinutes(normalizeTimeHHMM(jamMulai, ''));
   const schEnd = parseTimeToMinutes(normalizeTimeHHMM(jamSelesai, ''));
   if (schStart === null || schEnd === null || schEnd <= schStart) return null;
 
-  const effectiveJp = computeRequiredJumlahJp(config, schEnd);
+  const dayBell = getEffectiveDayBellConfig(config, hari);
+  const effectiveJp = computeRequiredJumlahJp(dayBell, schEnd);
   const lessonSlots = generateDailyTimeSlots({
-    ...config,
+    ...dayBell,
     jumlah_jp: effectiveJp,
   }).filter(
     (s): s is Extract<TimetableTimeSlot, { kind: 'lesson' }> => s.kind === 'lesson'
@@ -1454,7 +1678,8 @@ export function sanitizeTimetableConfigs(
       typeof obj.tahun_ajaran === 'string' ? obj.tahun_ajaran : ''
     );
     const semester = normalizeSemester(obj.semester, 'ganjil');
-    const jumlahHari: SchoolDayCount = Number(obj.jumlah_hari) === 6 ? 6 : 5;
+    const rawDays = Number(obj.jumlah_hari);
+    const jumlahHari: SchoolDayCount = rawDays === 7 ? 7 : rawDays === 6 ? 6 : 5;
     const jamMulai = normalizeTimeHHMM(
       typeof obj.jam_mulai_sekolah === 'string' ? obj.jam_mulai_sekolah : '07:15',
       '07:15'
@@ -1479,6 +1704,53 @@ export function sanitizeTimetableConfigs(
           })
           .filter((b): b is TimetableBreak => b !== null)
       : createDefaultTimetableConfig(tahunAjaran, semester, jamMulai).istirahat;
+
+    let dayOverrides: Partial<Record<CustomScheduleDay, TimetableDayOverride>> | undefined;
+    if (obj.day_overrides && typeof obj.day_overrides === 'object' && !Array.isArray(obj.day_overrides)) {
+      const rawOv = obj.day_overrides as Record<string, unknown>;
+      const parsedOv: Partial<Record<CustomScheduleDay, TimetableDayOverride>> = {};
+      let hasOv = false;
+      for (const day of CUSTOM_SCHEDULE_DAYS) {
+        const item = rawOv[day];
+        if (!item || typeof item !== 'object') continue;
+        const o = item as Record<string, unknown>;
+        const ovBreaks: TimetableBreak[] = Array.isArray(o.istirahat)
+          ? o.istirahat
+              .map((bi, idx) => {
+                if (!bi || typeof bi !== 'object') return null;
+                const b = bi as Record<string, unknown>;
+                const jm = normalizeTimeHHMM(String(b.jam_mulai ?? ''), '');
+                const js = normalizeTimeHHMM(String(b.jam_selesai ?? ''), '');
+                if (!jm || !js) return null;
+                return {
+                  id: String(b.id || `brk_${day.toLowerCase()}_${idx + 1}`),
+                  label: String(b.label || `Istirahat ${idx + 1}`).trim() || `Istirahat ${idx + 1}`,
+                  jam_mulai: jm,
+                  jam_selesai: js,
+                };
+              })
+              .filter((b): b is TimetableBreak => b !== null)
+          : [];
+        const ovStart =
+          typeof o.jam_mulai_sekolah === 'string'
+            ? normalizeTimeHHMM(o.jam_mulai_sekolah, '')
+            : '';
+        const ovDurRaw = Number(o.durasi_jp_menit);
+        const ovDur =
+          o.durasi_jp_menit !== undefined && Number.isFinite(ovDurRaw)
+            ? Math.max(15, Math.min(180, Math.round(ovDurRaw)))
+            : undefined;
+        parsedOv[day] = {
+          enabled: Boolean(o.enabled),
+          ...(ovStart ? { jam_mulai_sekolah: ovStart } : {}),
+          ...(ovDur !== undefined ? { durasi_jp_menit: ovDur } : {}),
+          jumlah_jp: Math.max(1, Math.min(16, Math.round(Number(o.jumlah_jp) || 6))),
+          istirahat: ovBreaks,
+        };
+        hasOv = true;
+      }
+      if (hasOv) dayOverrides = parsedOv;
+    }
 
     const customClasses: string[] = Array.isArray(obj.custom_classes)
       ? Array.from(
@@ -1517,6 +1789,7 @@ export function sanitizeTimetableConfigs(
       durasi_jp_menit: durasi,
       jumlah_jp: jumlahJp,
       istirahat,
+      ...(dayOverrides ? { day_overrides: dayOverrides } : {}),
       custom_classes: customClasses,
       ...(obj.bell_locked_by_admin === true ? { bell_locked_by_admin: true } : {}),
       cells,

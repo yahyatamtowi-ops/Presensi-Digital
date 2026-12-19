@@ -153,13 +153,23 @@ export interface SubjectAttendanceRecord {
   tahun_ajaran: string;
 }
 
-export type SchoolDayCount = 5 | 6;
+export type SchoolDayCount = 5 | 6 | 7;
+
+export type CustomScheduleDay = 'Jumat' | 'Sabtu' | 'Minggu';
 
 export interface TimetableBreak {
   id: string;
   label: string; // e.g. 'Istirahat 1', 'Istirahat 2'
   jam_mulai: string; // HH:MM
   jam_selesai: string; // HH:MM
+}
+
+export interface TimetableDayOverride {
+  enabled: boolean;
+  jam_mulai_sekolah?: string; // Optional HH:MM override; falls back to base jam_mulai_sekolah
+  durasi_jp_menit?: number; // Optional JP duration override; falls back to base durasi_jp_menit
+  jumlah_jp: number; // e.g. 5 or 6 on Jumat/Sabtu/Minggu
+  istirahat: TimetableBreak[];
 }
 
 export interface TimetableCellValue {
@@ -171,11 +181,13 @@ export interface TimetableCellValue {
 export interface TimetableConfig {
   tahun_ajaran: string;
   semester: SemesterKind;
-  jumlah_hari: SchoolDayCount; // 5 (Senin-Jumat) | 6 (Senin-Sabtu)
+  jumlah_hari: SchoolDayCount; // 5 (Senin-Jumat) | 6 (Senin-Sabtu) | 7 (Senin-Minggu)
   jam_mulai_sekolah: string; // HH:MM e.g. '07:15'
   durasi_jp_menit: number; // e.g. 45
-  jumlah_jp: number; // e.g. 8
+  jumlah_jp: number; // e.g. 8 (Senin–Kamis default, and other days unless overridden)
   istirahat: TimetableBreak[];
+  /** Optional independent JP count & break overrides for Jumat, Sabtu, and Minggu */
+  day_overrides?: Partial<Record<CustomScheduleDay, TimetableDayOverride>>;
   custom_classes?: string[];
   /** When true, Master Admin explicitly configured Jam Mulai / Durasi 1 JP / Istirahat. */
   bell_locked_by_admin?: boolean;

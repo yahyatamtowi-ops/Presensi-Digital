@@ -105,7 +105,8 @@ export function collectPersonalTeacherLessons(params: {
         ? findSlotRangeLabelForSchedule(
             activeTimetableConfig,
             candidate.jam_mulai,
-            candidate.jam_selesai
+            candidate.jam_selesai,
+            candidate.hari
           )
         : null;
 
@@ -190,6 +191,10 @@ export function getAvailablePersonalScheduleDays(
   personalLessons: PersonalLessonItem[],
   activeTimetableConfig?: TimetableConfig
 ): DayOfWeek[] {
+  const hasSunday =
+    activeTimetableConfig?.jumlah_hari === 7 ||
+    personalLessons.some((item) => item.hari === 'Minggu');
+  if (hasSunday) return getSchoolDaysForCount(7);
   const hasSaturday =
     activeTimetableConfig?.jumlah_hari === 6 ||
     personalLessons.some((item) => item.hari === 'Sabtu');

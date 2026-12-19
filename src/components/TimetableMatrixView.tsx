@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  CustomScheduleDay,
   DayOfWeek,
   MasterSubject,
   SchoolDayCount,
@@ -25,14 +26,22 @@ import type {
   TeacherSchedule,
   TimetableBreak,
   TimetableConfig,
+  TimetableDayOverride,
+  TimetableTimeSlot,
   UserAccount,
 } from '../types';
 import {
   buildTeacherSchedulesFromTimetable,
+  cloneDayOverrides,
+  createDefaultDayOverride,
   createDefaultTimetableConfig,
+  CUSTOM_SCHEDULE_DAYS,
   DEFAULT_TIMETABLE_CLASSES,
   detectTimetableTeacherConflicts,
-  generateDailyTimeSlots,
+  formatSchoolDayRangeLabel,
+  generateTimeSlotsForDay,
+  getEffectiveDayBellConfig,
+  getEffectiveJumlahJpForDay,
   getSchoolDaysForCount,
   getTimetableConfigKey,
   hydrateTimetableCellsFromSchedules,
@@ -142,6 +151,7 @@ export function TimetableMatrixView({
       return {
         ...saved,
         istirahat: saved.istirahat.map((b) => ({ ...b })),
+        day_overrides: cloneDayOverrides(saved.day_overrides),
         custom_classes: [...(saved.custom_classes || [])],
         cells: normalizedCells,
       };
@@ -162,6 +172,7 @@ export function TimetableMatrixView({
   const [draft, setDraft] = useState<TimetableConfig>(() =>
     buildDraftForKey(selectedYear, selectedSemester, timetableConfigs, schedules)
   );
+  const [activeBellTab, setActiveBellTab] = useState<'default' | CustomScheduleDay>('default');
   const [jamMulaiInput, setJamMulaiInput] = useState<string>(
     () => draft.jam_mulai_sekolah
   );
@@ -171,6 +182,29 @@ export function TimetableMatrixView({
   const [jumlahJpInput, setJumlahJpInput] = useState<string>(() =>
     String(draft.jumlah_jp)
   );
+  const [customJamMulaiInput, setCustomJamMulaiInput] = useState<string>(
+    () => draft.jam_mulai_sekolah
+  );
+  const [customDurasiInput, setCustomDurasiInput] = useState<string>(() =>
+    String(draft.durasi_jp_menit)
+  );
+  const [customJumlahJpInput, setCustomJumlahJpInput] = useState<string>(() =>
+    String(Math.min(draft.jumlah_jp, 6))
+  );
+
+  function syncCustomDayInputs(day: CustomScheduleDay, sourceDraft: TimetableConfig) {
+    const eff = getEffectiveDayBellConfig(sourceDraft, day);
+    setCustomJamMulaiInput(eff.jam_mulai_sekolah);
+    setCustomDurasiInput(String(eff.durasi_jp_menit));
+    setCustomJumlahJpInput(String(eff.jumlah_jp));
+  }
+
+  function handleSelectBellTab(tab: 'default' | CustomScheduleDay) {
+    setActiveBellTab(tab);
+    if (tab !== 'default') {
+      syncCustomDayInputs(tab, draft);
+    }
+  }
 
   const storedConfigStamp = timetableConfigs[configKey]?.updated_at ?? '';
   const prevConfigKeyRef = useRef(configKey);
@@ -205,6 +239,9 @@ export function TimetableMatrixView({
     setJamMulaiInput(nextDraft.jam_mulai_sekolah);
     setDurasiInput(String(nextDraft.durasi_jp_menit));
     setJumlahJpInput(String(nextDraft.jumlah_jp));
+    if (activeBellTab !== 'default') {
+      syncCustomDayInputs(activeBellTab, nextDraft);
+    }
     setHasUnsavedChanges(false);
     setExternalSyncPending(false);
     setBreakValidationError(null);
@@ -295,7 +332,17 @@ export function TimetableMatrixView({
     return schoolDays.includes(filterDay) ? [filterDay] : schoolDays;
   }, [schoolDays, filterDay]);
 
-  const dailySlots = useMemo(() => generateDailyTimeSlots(draft), [draft]);
+  const slotsByDay = useMemo(() => {
+    const map = {} as Record<DayOfWeek, TimetableTimeSlot[]>;
+    for (const day of schoolDays) {
+      map[day] = generateTimeSlotsForDay(draft, day);
+    }
+    return map;
+  }, [draft, schoolDays]);
+
+  const activeCustomSummary = useMemo(() => {
+    return CUSTOM_SCHEDULE_DAYS.filter((d) => draft.day_overrides?.[d]?.enabled);
+  }, [draft.day_overrides]);
 
   const conflicts = useMemo(
     () => detectTimetableTeacherConflicts(draft, activeClasses),
@@ -319,19 +366,20 @@ export function TimetableMatrixView({
     for (const [k, val] of Object.entries(draft.cells)) {
       if (!val?.mata_pelajaran?.trim()) continue;
       const [h, jpStr, ...clsParts] = k.split('|');
+      const day = h as DayOfWeek;
       const jp = Number(jpStr);
       const cls = clsParts.join('|');
       if (
-        validDays.has(h as DayOfWeek) &&
+        validDays.has(day) &&
         jp >= 1 &&
-        jp <= draft.jumlah_jp &&
+        jp <= getEffectiveJumlahJpForDay(draft, day) &&
         validClasses.has(cls)
       ) {
         count++;
       }
     }
     return count;
-  }, [draft.cells, draft.jumlah_jp, schoolDays, activeClasses]);
+  }, [draft, schoolDays, activeClasses]);
 
   // === Draft Updaters (with instant automatic sync to Mapel & Jadwal + Menu Mapel Guru) ===
   function persistAndSyncDraft(
@@ -503,6 +551,151 @@ export function TimetableMatrixView({
     );
   }
 
+  // === Per-Day Custom Bell & Break Handlers (Jumat / Sabtu / Minggu) ===
+  function updateCustomDayOverride(
+    day: CustomScheduleDay,
+    updater: (prev: TimetableDayOverride) => TimetableDayOverride,
+    remapExistingSchedules = false
+  ) {
+    const existingOverrides = cloneDayOverrides(draft.day_overrides) ?? {};
+    const current = existingOverrides[day] ?? createDefaultDayOverride(draft, day);
+    const nextOverride = updater({
+      ...current,
+      istirahat: current.istirahat.map((b) => ({ ...b })),
+    });
+    const nextOverrides: Partial<Record<CustomScheduleDay, TimetableDayOverride>> = {
+      ...existingOverrides,
+      [day]: nextOverride,
+    };
+    updateBellDraft({ day_overrides: nextOverrides }, remapExistingSchedules);
+  }
+
+  function handleToggleCustomDay(day: CustomScheduleDay, enabled: boolean) {
+    const existingOverrides = cloneDayOverrides(draft.day_overrides) ?? {};
+    const prev = existingOverrides[day];
+    const nextOverride: TimetableDayOverride = enabled
+      ? prev
+        ? { ...prev, enabled: true }
+        : createDefaultDayOverride(draft, day)
+      : prev
+        ? { ...prev, enabled: false }
+        : { ...createDefaultDayOverride(draft, day), enabled: false };
+
+    const nextOverrides: Partial<Record<CustomScheduleDay, TimetableDayOverride>> = {
+      ...existingOverrides,
+      [day]: nextOverride,
+    };
+    const nextConfigPreview: TimetableConfig = {
+      ...draft,
+      day_overrides: nextOverrides,
+    };
+    updateBellDraft({ day_overrides: nextOverrides }, false);
+    syncCustomDayInputs(day, nextConfigPreview);
+    setBreakValidationError(null);
+  }
+
+  function commitCustomDurasiInput(day: CustomScheduleDay, raw: string) {
+    const eff = getEffectiveDayBellConfig(draft, day);
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed) || raw.trim() === '') {
+      setCustomDurasiInput(String(eff.durasi_jp_menit));
+      return;
+    }
+    const clamped = Math.max(15, Math.min(180, Math.round(parsed)));
+    setCustomDurasiInput(String(clamped));
+    if (clamped !== eff.durasi_jp_menit) {
+      updateCustomDayOverride(day, (prev) => ({ ...prev, durasi_jp_menit: clamped }), false);
+    }
+  }
+
+  function commitCustomJumlahJpInput(day: CustomScheduleDay, raw: string) {
+    const eff = getEffectiveDayBellConfig(draft, day);
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed) || raw.trim() === '') {
+      setCustomJumlahJpInput(String(eff.jumlah_jp));
+      return;
+    }
+    const clamped = Math.max(1, Math.min(16, Math.round(parsed)));
+    setCustomJumlahJpInput(String(clamped));
+    if (clamped !== eff.jumlah_jp) {
+      updateCustomDayOverride(day, (prev) => ({ ...prev, jumlah_jp: clamped }), false);
+    }
+  }
+
+  function handleCustomBreakChange(
+    day: CustomScheduleDay,
+    breakId: string,
+    patch: Partial<TimetableBreak>
+  ) {
+    updateCustomDayOverride(
+      day,
+      (prev) => {
+        const nextBreaks = prev.istirahat.map((b) =>
+          b.id === breakId ? { ...b, ...patch } : b
+        );
+        if (nextBreaks.every((b) => isValidBreakRange(b))) {
+          setBreakValidationError(null);
+        }
+        return { ...prev, istirahat: nextBreaks };
+      },
+      false
+    );
+  }
+
+  function handleAddCustomBreak(day: CustomScheduleDay) {
+    updateCustomDayOverride(
+      day,
+      (prev) => {
+        const nextNum = prev.istirahat.length + 1;
+        const last = prev.istirahat[prev.istirahat.length - 1];
+        const defaultStart =
+          last?.jam_selesai === '09:45'
+            ? '11:30'
+            : last?.jam_selesai === '12:00'
+              ? '13:30'
+              : '09:30';
+        const defaultEnd =
+          defaultStart === '11:30'
+            ? '12:00'
+            : defaultStart === '13:30'
+              ? '13:45'
+              : '09:45';
+        return {
+          ...prev,
+          istirahat: [
+            ...prev.istirahat,
+            {
+              id: `brk_${day.toLowerCase()}_${Date.now()}_${nextNum}`,
+              label: `Istirahat ${nextNum}`,
+              jam_mulai: defaultStart,
+              jam_selesai: defaultEnd,
+            },
+          ],
+        };
+      },
+      false
+    );
+  }
+
+  function handleRemoveCustomBreak(day: CustomScheduleDay, breakId: string) {
+    updateCustomDayOverride(
+      day,
+      (prev) => ({
+        ...prev,
+        istirahat: prev.istirahat.filter((b) => b.id !== breakId),
+      }),
+      false
+    );
+  }
+
+  function handleSetSchoolDays(nextDays: SchoolDayCount) {
+    updateDraft({ jumlah_hari: nextDays });
+    const allowedDays = getSchoolDaysForCount(nextDays);
+    if (filterDay !== 'ALL' && !allowedDays.includes(filterDay)) {
+      setFilterDay('ALL');
+    }
+  }
+
   function handleAddCustomClass(e: React.FormEvent) {
     e.preventDefault();
     const cleaned = newClassName.trim();
@@ -611,16 +804,33 @@ export function TimetableMatrixView({
     setJamMulaiInput(nextDraft.jam_mulai_sekolah);
     setDurasiInput(String(nextDraft.durasi_jp_menit));
     setJumlahJpInput(String(nextDraft.jumlah_jp));
+    if (activeBellTab !== 'default') {
+      syncCustomDayInputs(activeBellTab, nextDraft);
+    }
     persistAndSyncDraft(nextDraft, undefined, false);
   }
 
   function handleSaveAndSync() {
     const invalidBreak = draft.istirahat.find((b) => !isValidBreakRange(b));
     if (invalidBreak) {
+      setActiveBellTab('default');
       setBreakValidationError(
-        `Waktu "${invalidBreak.label || 'Istirahat'}" belum valid. Pastikan jam mulai & jam selesai terisi dan jam selesai lebih akhir dari jam mulai.`
+        `Waktu "${invalidBreak.label || 'Istirahat'}" (Senin–Kamis) belum valid. Pastikan jam mulai & jam selesai terisi dan jam selesai lebih akhir dari jam mulai.`
       );
       return;
+    }
+
+    for (const day of CUSTOM_SCHEDULE_DAYS) {
+      const ov = draft.day_overrides?.[day];
+      if (!ov?.enabled) continue;
+      const invalidCustomBreak = ov.istirahat.find((b) => !isValidBreakRange(b));
+      if (invalidCustomBreak) {
+        handleSelectBellTab(day);
+        setBreakValidationError(
+          `Waktu "${invalidCustomBreak.label || 'Istirahat'}" pada Hari ${day} belum valid. Pastikan jam mulai & jam selesai terisi dan jam selesai lebih akhir dari jam mulai.`
+        );
+        return;
+      }
     }
     setBreakValidationError(null);
 
@@ -638,17 +848,45 @@ export function TimetableMatrixView({
         ? Math.max(1, Math.min(16, Math.round(parsedJumlahJp)))
         : draft.jumlah_jp;
 
+    const nextOverrides = cloneDayOverrides(draft.day_overrides);
+    if (activeBellTab !== 'default' && nextOverrides?.[activeBellTab]?.enabled) {
+      const targetOv = nextOverrides[activeBellTab]!;
+      const cStart = /^\d{2}:\d{2}$/.test(customJamMulaiInput)
+        ? customJamMulaiInput
+        : targetOv.jam_mulai_sekolah || effectiveJamMulai;
+      const cDurParsed = Number(customDurasiInput);
+      const cDur =
+        customDurasiInput.trim() !== '' && Number.isFinite(cDurParsed)
+          ? Math.max(15, Math.min(180, Math.round(cDurParsed)))
+          : targetOv.durasi_jp_menit ?? effectiveDurasi;
+      const cJpParsed = Number(customJumlahJpInput);
+      const cJp =
+        customJumlahJpInput.trim() !== '' && Number.isFinite(cJpParsed)
+          ? Math.max(1, Math.min(16, Math.round(cJpParsed)))
+          : targetOv.jumlah_jp;
+      nextOverrides[activeBellTab] = {
+        ...targetOv,
+        jam_mulai_sekolah: cStart,
+        durasi_jp_menit: cDur,
+        jumlah_jp: cJp,
+      };
+    }
+
     const finalDraft: TimetableConfig = {
       ...draft,
       jam_mulai_sekolah: effectiveJamMulai,
       durasi_jp_menit: effectiveDurasi,
       jumlah_jp: effectiveJumlahJp,
+      day_overrides: nextOverrides,
       bell_locked_by_admin: true,
     };
     setDraft(finalDraft);
     setJamMulaiInput(effectiveJamMulai);
     setDurasiInput(String(effectiveDurasi));
     setJumlahJpInput(String(effectiveJumlahJp));
+    if (activeBellTab !== 'default') {
+      syncCustomDayInputs(activeBellTab, finalDraft);
+    }
     persistAndSyncDraft(finalDraft, undefined, false);
   }
 
@@ -656,7 +894,8 @@ export function TimetableMatrixView({
     const headers = ['Hari', 'Jam ke', 'Waktu', ...activeClasses];
     const rows: Array<Array<string | number>> = [];
     for (const hari of visibleDays) {
-      for (const slot of dailySlots) {
+      const daySlots = slotsByDay[hari] || generateTimeSlotsForDay(draft, hari);
+      for (const slot of daySlots) {
         if (slot.kind === 'break') {
           rows.push([
             hari,
@@ -684,14 +923,14 @@ export function TimetableMatrixView({
 
     const filterDayLabel =
       filterDay === 'ALL'
-        ? `Semua Hari (${draft.jumlah_hari === 6 ? 'Senin–Sabtu' : 'Senin–Jumat'})`
+        ? `Semua Hari (${formatSchoolDayRangeLabel(draft.jumlah_hari)})`
         : `Hari ${filterDay}`;
 
     const { sheet } = buildLetterheadExcelSheet({
       settings,
       documentTitle: 'JADWAL MATA PELAJARAN',
       subtitleLines: [
-        `Tahun Ajaran: ${selectedYear} · Semester: ${formatSemesterLabel(selectedSemester)} · Durasi: ${draft.durasi_jp_menit} Menit/JP`,
+        `Tahun Ajaran: ${selectedYear} · Semester: ${formatSemesterLabel(selectedSemester)} · Durasi Standar: ${draft.durasi_jp_menit} Menit/JP`,
         `Cakupan Hari: ${filterDayLabel} · Jumlah Kelas: ${activeClasses.length} Kelas`,
       ],
       headers,
@@ -713,7 +952,7 @@ export function TimetableMatrixView({
     try {
       const filterDayLabel =
         filterDay === 'ALL'
-          ? `Semua Hari (${draft.jumlah_hari === 6 ? 'Senin–Sabtu' : 'Senin–Jumat'})`
+          ? `Semua Hari (${formatSchoolDayRangeLabel(draft.jumlah_hari)})`
           : `Hari ${filterDay}`;
       const { blob, filename } = await generateTimetableMatrixPdf({
         settings,
@@ -755,9 +994,19 @@ export function TimetableMatrixView({
               <p className="text-xs text-slate-500 mt-0.5">
                 TA <span className="font-mono font-semibold text-indigo-700">{selectedYear}</span>{' '}
                 · Semester <strong className="text-slate-700">{formatSemesterLabel(selectedSemester)}</strong>{' '}
-                · {draft.jumlah_hari} Hari ({draft.jumlah_hari === 6 ? 'Senin–Sabtu' : 'Senin–Jumat'}) ·{' '}
+                · {draft.jumlah_hari} Hari ({formatSchoolDayRangeLabel(draft.jumlah_hari)}) ·{' '}
                 <span className="font-mono tabular-nums">{draft.durasi_jp_menit}</span> menit/JP ·{' '}
                 <span className="font-mono tabular-nums">{filledCellsCount}</span> slot terisi
+                {activeCustomSummary.length > 0 && (
+                  <>
+                    {' '}· Khusus:{' '}
+                    <span className="font-medium text-indigo-700">
+                      {activeCustomSummary
+                        .map((d) => `${d} (${getEffectiveJumlahJpForDay(draft, d)} JP)`)
+                        .join(', ')}
+                    </span>
+                  </>
+                )}
               </p>
             </div>
           </div>
@@ -836,8 +1085,8 @@ export function TimetableMatrixView({
           </div>
         </div>
 
-        {/* Filter Controls Grid */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 pt-4 border-t border-slate-100">
+        {/* Global Schedule Scope Row: Tahun Ajaran, Semester, Jumlah Hari Sekolah */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-4 border-t border-slate-100">
           <div>
             <label
               htmlFor="tt-tahun-ajaran"
@@ -888,194 +1137,557 @@ export function TimetableMatrixView({
               id="tt-jumlah-hari"
               value={draft.jumlah_hari}
               onChange={(e) => {
-                const nextDays = Number(e.target.value) === 6 ? 6 : 5;
-                updateDraft({ jumlah_hari: nextDays as SchoolDayCount });
-                if (nextDays === 5 && filterDay === 'Sabtu') {
-                  setFilterDay('ALL');
-                }
+                const n = Number(e.target.value);
+                const nextDays: SchoolDayCount = n === 7 ? 7 : n === 6 ? 6 : 5;
+                handleSetSchoolDays(nextDays);
               }}
               className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
             >
               <option value={5}>Senin – Jumat (5 Hari)</option>
               <option value={6}>Senin – Sabtu (6 Hari)</option>
+              <option value={7}>Senin – Minggu (7 Hari)</option>
             </select>
-          </div>
-
-          <div>
-            <label
-              htmlFor="tt-jam-mulai"
-              className="block text-xs font-medium text-slate-700 mb-1"
-            >
-              Jam Mulai Sekolah
-            </label>
-            <input
-              id="tt-jam-mulai"
-              type="time"
-              value={jamMulaiInput}
-              onChange={(e) => {
-                const val = e.target.value;
-                setJamMulaiInput(val);
-                if (/^\d{2}:\d{2}$/.test(val)) {
-                  updateBellDraft({ jam_mulai_sekolah: val }, true);
-                } else {
-                  setHasUnsavedChanges(true);
-                }
-              }}
-              onBlur={() => {
-                if (!/^\d{2}:\d{2}$/.test(jamMulaiInput)) {
-                  setJamMulaiInput(draft.jam_mulai_sekolah);
-                }
-              }}
-              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-mono text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
-            />
-          </div>
-
-          <div>
-            <label
-              htmlFor="tt-durasi-jp"
-              className="block text-xs font-medium text-slate-700 mb-1"
-            >
-              Jam Pelajaran (Menit)
-            </label>
-            <input
-              id="tt-durasi-jp"
-              type="number"
-              min={15}
-              max={180}
-              step={5}
-              value={durasiInput}
-              onChange={(e) => {
-                const val = e.target.value;
-                setDurasiInput(val);
-                const parsed = Number(val);
-                if (val.trim() !== '' && Number.isFinite(parsed) && parsed >= 15 && parsed <= 180) {
-                  updateBellDraft({ durasi_jp_menit: Math.round(parsed) }, true);
-                }
-              }}
-              onBlur={() => commitDurasiInput(durasiInput)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  commitDurasiInput(durasiInput);
-                }
-              }}
-              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-mono tabular-nums text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
-            />
-          </div>
-
-          <div>
-            <label
-              htmlFor="tt-jumlah-jp"
-              className="block text-xs font-medium text-slate-700 mb-1"
-            >
-              Jumlah Jam / Hari
-            </label>
-            <input
-              id="tt-jumlah-jp"
-              type="number"
-              min={1}
-              max={16}
-              value={jumlahJpInput}
-              onChange={(e) => {
-                const val = e.target.value;
-                setJumlahJpInput(val);
-                const parsed = Number(val);
-                if (val.trim() !== '' && Number.isFinite(parsed) && parsed >= 1 && parsed <= 16) {
-                  updateBellDraft({ jumlah_jp: Math.round(parsed) }, false);
-                }
-              }}
-              onBlur={() => commitJumlahJpInput(jumlahJpInput)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  commitJumlahJpInput(jumlahJpInput);
-                }
-              }}
-              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-mono tabular-nums text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
-            />
           </div>
         </div>
 
-        {/* Manual Break Slots Section (Jam Istirahat: Istirahat 1, Istirahat 2, dst) */}
-        <div className="pt-4 border-t border-slate-100 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Coffee className="h-4 w-4 text-amber-600" aria-hidden="true" />
+        {/* Per-Day Bell & Break Settings Section (Senin–Kamis Standar vs Jumat / Sabtu / Minggu) */}
+        <div className="pt-4 border-t border-slate-100 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <Clock className="h-4 w-4 text-indigo-600 shrink-0" aria-hidden="true" />
               <span className="text-xs font-semibold text-slate-800">
-                Jam Istirahat (Diatur Jamnya Manual)
+                Pengaturan Jumlah Jam/Hari &amp; Jam Istirahat
               </span>
-              <span className="text-[11px] text-slate-500">
-                · Waktu jam pelajaran otomatis menyesuaikan setelah jam istirahat
+              <span className="text-[11px] text-slate-500 hidden sm:inline">
+                · Hari Jumat, Sabtu, dan Minggu dapat diatur berbeda dari Senin–Kamis
               </span>
             </div>
-            <button
-              type="button"
-              data-testid="btn-add-break"
-              onClick={handleAddBreak}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-amber-200 bg-amber-50 text-xs font-semibold text-amber-800 hover:bg-amber-100 transition-colors whitespace-nowrap"
+
+            <div
+              role="tablist"
+              aria-label="Pilih hari pengaturan jam pelajaran dan istirahat"
+              className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl overflow-x-auto max-w-full"
             >
-              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Tambah Istirahat</span>
-            </button>
+              <button
+                type="button"
+                role="tab"
+                data-testid="bell-tab-default"
+                aria-selected={activeBellTab === 'default'}
+                onClick={() => handleSelectBellTab('default')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  activeBellTab === 'default'
+                    ? 'bg-white text-indigo-700 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Senin – Kamis (Standar)
+              </button>
+              {CUSTOM_SCHEDULE_DAYS.map((day) => {
+                const isCustomEnabled = Boolean(draft.day_overrides?.[day]?.enabled);
+                const effJp = getEffectiveJumlahJpForDay(draft, day);
+                const isSelected = activeBellTab === day;
+                return (
+                  <button
+                    key={day}
+                    type="button"
+                    role="tab"
+                    data-testid={`bell-tab-${day}`}
+                    aria-selected={isSelected}
+                    onClick={() => handleSelectBellTab(day)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                      isSelected
+                        ? 'bg-white text-indigo-700 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <span>{day}</span>
+                    {isCustomEnabled && (
+                      <span className="font-mono tabular-nums text-[10.5px] font-semibold text-indigo-600">
+                        · {effJp} JP
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
-          {draft.istirahat.length === 0 ? (
-            <p className="text-xs text-slate-500">
-              Belum ada jam istirahat. Klik <strong>Tambah Istirahat</strong> untuk menambahkan Istirahat 1, Istirahat 2, dst.
-            </p>
-          ) : (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-              {draft.istirahat.map((brk, idx) => (
-                <div
-                  key={brk.id}
-                  data-testid={`break-slot-${idx + 1}`}
-                  className="flex flex-col gap-2 rounded-xl border border-amber-200/80 bg-amber-50/40 p-3 min-w-0"
-                >
-                  <div className="flex items-center justify-between gap-2 min-w-0">
-                    <input
-                      type="text"
-                      aria-label={`Nama istirahat ${idx + 1}`}
-                      value={brk.label}
-                      onChange={(e) =>
-                        handleBreakChange(brk.id, { label: e.target.value })
+          {activeBellTab === 'default' ? (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label
+                    htmlFor="tt-jam-mulai"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Jam Mulai Sekolah (Senin–Kamis)
+                  </label>
+                  <input
+                    id="tt-jam-mulai"
+                    type="time"
+                    value={jamMulaiInput}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setJamMulaiInput(val);
+                      if (/^\d{2}:\d{2}$/.test(val)) {
+                        updateBellDraft({ jam_mulai_sekolah: val }, true);
+                      } else {
+                        setHasUnsavedChanges(true);
                       }
-                      className="flex-1 min-w-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800 focus:border-indigo-500 focus:outline-none"
-                    />
+                    }}
+                    onBlur={() => {
+                      if (!/^\d{2}:\d{2}$/.test(jamMulaiInput)) {
+                        setJamMulaiInput(draft.jam_mulai_sekolah);
+                      }
+                    }}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-mono text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="tt-durasi-jp"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Durasi 1 JP (Menit)
+                  </label>
+                  <input
+                    id="tt-durasi-jp"
+                    type="number"
+                    min={15}
+                    max={180}
+                    step={5}
+                    value={durasiInput}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setDurasiInput(val);
+                      const parsed = Number(val);
+                      if (
+                        val.trim() !== '' &&
+                        Number.isFinite(parsed) &&
+                        parsed >= 15 &&
+                        parsed <= 180
+                      ) {
+                        updateBellDraft({ durasi_jp_menit: Math.round(parsed) }, true);
+                      }
+                    }}
+                    onBlur={() => commitDurasiInput(durasiInput)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        commitDurasiInput(durasiInput);
+                      }
+                    }}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-mono tabular-nums text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="tt-jumlah-jp"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    Jumlah Jam / Hari (Senin–Kamis)
+                  </label>
+                  <input
+                    id="tt-jumlah-jp"
+                    type="number"
+                    min={1}
+                    max={16}
+                    value={jumlahJpInput}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setJumlahJpInput(val);
+                      const parsed = Number(val);
+                      if (
+                        val.trim() !== '' &&
+                        Number.isFinite(parsed) &&
+                        parsed >= 1 &&
+                        parsed <= 16
+                      ) {
+                        updateBellDraft({ jumlah_jp: Math.round(parsed) }, false);
+                      }
+                    }}
+                    onBlur={() => commitJumlahJpInput(jumlahJpInput)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        commitJumlahJpInput(jumlahJpInput);
+                      }
+                    }}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-mono tabular-nums text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                  />
+                </div>
+              </div>
+
+              {/* Base Manual Break Slots Section */}
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Coffee className="h-4 w-4 text-amber-600" aria-hidden="true" />
+                    <span className="text-xs font-semibold text-slate-800">
+                      Jam Istirahat (Senin – Kamis / Standar)
+                    </span>
+                    <span className="text-[11px] text-slate-500">
+                      · Waktu jam pelajaran otomatis menyesuaikan setelah jam istirahat
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="btn-add-break"
+                    onClick={handleAddBreak}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-amber-200 bg-amber-50 text-xs font-semibold text-amber-800 hover:bg-amber-100 transition-colors whitespace-nowrap"
+                  >
+                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Tambah Istirahat</span>
+                  </button>
+                </div>
+
+                {draft.istirahat.length === 0 ? (
+                  <p className="text-xs text-slate-500">
+                    Belum ada jam istirahat. Klik <strong>Tambah Istirahat</strong> untuk menambahkan Istirahat 1, Istirahat 2, dst.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                    {draft.istirahat.map((brk, idx) => (
+                      <div
+                        key={brk.id}
+                        data-testid={`break-slot-${idx + 1}`}
+                        className="flex flex-col gap-2 rounded-xl border border-amber-200/80 bg-amber-50/40 p-3 min-w-0"
+                      >
+                        <div className="flex items-center justify-between gap-2 min-w-0">
+                          <input
+                            type="text"
+                            aria-label={`Nama istirahat ${idx + 1}`}
+                            value={brk.label}
+                            onChange={(e) =>
+                              handleBreakChange(brk.id, { label: e.target.value })
+                            }
+                            className="flex-1 min-w-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800 focus:border-indigo-500 focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveBreak(brk.id)}
+                            aria-label={`Hapus ${brk.label}`}
+                            title={`Hapus ${brk.label}`}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors shrink-0"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 min-w-0">
+                          <input
+                            type="time"
+                            aria-label={`Jam mulai ${brk.label}`}
+                            value={brk.jam_mulai}
+                            onChange={(e) =>
+                              handleBreakChange(brk.id, { jam_mulai: e.target.value })
+                            }
+                            className="w-full min-w-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900 focus:border-indigo-500 focus:outline-none"
+                          />
+                          <span className="text-[11px] font-medium text-slate-500 shrink-0">s.d.</span>
+                          <input
+                            type="time"
+                            aria-label={`Jam selesai ${brk.label}`}
+                            value={brk.jam_selesai}
+                            onChange={(e) =>
+                              handleBreakChange(brk.id, { jam_selesai: e.target.value })
+                            }
+                            className="w-full min-w-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900 focus:border-indigo-500 focus:outline-none"
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : (() => {
+            const targetDay = activeBellTab;
+            const isDayIncluded = schoolDays.includes(targetDay);
+            const currentOv = draft.day_overrides?.[targetDay];
+            const isEnabled = Boolean(currentOv?.enabled);
+            const effBell = getEffectiveDayBellConfig(draft, targetDay);
+            const previewSlots = generateTimeSlotsForDay(draft, targetDay);
+            const firstSlot = previewSlots[0];
+            const lastSlot = previewSlots[previewSlots.length - 1];
+            const requiredDaysCount: SchoolDayCount = targetDay === 'Minggu' ? 7 : 6;
+
+            return (
+              <div
+                data-testid={`custom-day-panel-${targetDay}`}
+                className="rounded-xl border border-slate-200/80 bg-slate-50/50 p-4 space-y-4"
+              >
+                {!isDayIncluded && (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50/80 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs text-amber-900">
+                      Hari <strong>{targetDay}</strong> belum tampil di tabel karena Jumlah Hari Sekolah saat ini{' '}
+                      <strong>{draft.jumlah_hari} Hari ({formatSchoolDayRangeLabel(draft.jumlah_hari)})</strong>.
+                    </p>
                     <button
                       type="button"
-                      onClick={() => handleRemoveBreak(brk.id)}
-                      aria-label={`Hapus ${brk.label}`}
-                      title={`Hapus ${brk.label}`}
-                      className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors shrink-0"
+                      data-testid={`btn-enable-days-${requiredDaysCount}`}
+                      onClick={() => handleSetSchoolDays(requiredDaysCount)}
+                      className="px-3 py-1.5 rounded-lg bg-amber-600 text-white text-xs font-semibold hover:bg-amber-700 transition-colors whitespace-nowrap"
                     >
-                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      Aktifkan {requiredDaysCount} Hari ({formatSchoolDayRangeLabel(requiredDaysCount)})
                     </button>
                   </div>
-                  <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 min-w-0">
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <label className="inline-flex items-center gap-2.5 cursor-pointer select-none">
                     <input
-                      type="time"
-                      aria-label={`Jam mulai ${brk.label}`}
-                      value={brk.jam_mulai}
-                      onChange={(e) =>
-                        handleBreakChange(brk.id, { jam_mulai: e.target.value })
-                      }
-                      className="w-full min-w-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900 focus:border-indigo-500 focus:outline-none"
+                      type="checkbox"
+                      data-testid={`toggle-custom-day-${targetDay}`}
+                      checked={isEnabled}
+                      onChange={(e) => handleToggleCustomDay(targetDay, e.target.checked)}
+                      className="h-4 w-4 rounded border-slate-300 text-indigo-600 accent-indigo-600 focus:ring-indigo-500"
                     />
-                    <span className="text-[11px] font-medium text-slate-500 shrink-0">s.d.</span>
-                    <input
-                      type="time"
-                      aria-label={`Jam selesai ${brk.label}`}
-                      value={brk.jam_selesai}
-                      onChange={(e) =>
-                        handleBreakChange(brk.id, { jam_selesai: e.target.value })
-                      }
-                      className="w-full min-w-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900 focus:border-indigo-500 focus:outline-none"
-                    />
-                  </div>
+                    <span className="text-xs font-semibold text-slate-900">
+                      Atur Jumlah Jam/Hari &amp; Jam Istirahat Khusus Hari {targetDay}
+                    </span>
+                  </label>
+
+                  {firstSlot && lastSlot && (
+                    <span className="text-[11px] font-mono tabular-nums text-slate-600">
+                      Rentang {targetDay}: {firstSlot.jam_mulai} – {lastSlot.jam_selesai} ({effBell.jumlah_jp} JP · {effBell.istirahat.length} istirahat)
+                    </span>
+                  )}
                 </div>
-              ))}
-            </div>
-          )}
+
+                {!isEnabled ? (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-slate-300 bg-white px-4 py-3">
+                    <p className="text-xs text-slate-600">
+                      Hari <strong>{targetDay}</strong> saat ini mengikuti jadwal standar <strong>Senin–Kamis</strong>{' '}
+                      (<span className="font-mono tabular-nums">{draft.jumlah_jp} JP</span> · mulai{' '}
+                      <span className="font-mono">{draft.jam_mulai_sekolah}</span> ·{' '}
+                      <span className="font-mono tabular-nums">{draft.durasi_jp_menit}</span> mnt/JP ·{' '}
+                      <span className="font-mono tabular-nums">{draft.istirahat.length}</span> istirahat).
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleCustomDay(targetDay, true)}
+                      className="px-3 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 transition-colors whitespace-nowrap"
+                    >
+                      Aktifkan Pengaturan Khusus {targetDay}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label
+                          htmlFor={`tt-custom-start-${targetDay}`}
+                          className="block text-xs font-medium text-slate-700 mb-1"
+                        >
+                          Jam Mulai ({targetDay})
+                        </label>
+                        <input
+                          id={`tt-custom-start-${targetDay}`}
+                          data-testid={`custom-start-${targetDay}`}
+                          type="time"
+                          value={customJamMulaiInput}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setCustomJamMulaiInput(val);
+                            if (/^\d{2}:\d{2}$/.test(val)) {
+                              updateCustomDayOverride(
+                                targetDay,
+                                (prev) => ({ ...prev, jam_mulai_sekolah: val }),
+                                false
+                              );
+                            } else {
+                              setHasUnsavedChanges(true);
+                            }
+                          }}
+                          onBlur={() => {
+                            if (!/^\d{2}:\d{2}$/.test(customJamMulaiInput)) {
+                              setCustomJamMulaiInput(effBell.jam_mulai_sekolah);
+                            }
+                          }}
+                          className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-mono text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor={`tt-custom-durasi-${targetDay}`}
+                          className="block text-xs font-medium text-slate-700 mb-1"
+                        >
+                          Durasi 1 JP ({targetDay}, Menit)
+                        </label>
+                        <input
+                          id={`tt-custom-durasi-${targetDay}`}
+                          data-testid={`custom-durasi-${targetDay}`}
+                          type="number"
+                          min={15}
+                          max={180}
+                          step={5}
+                          value={customDurasiInput}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setCustomDurasiInput(val);
+                            const parsed = Number(val);
+                            if (
+                              val.trim() !== '' &&
+                              Number.isFinite(parsed) &&
+                              parsed >= 15 &&
+                              parsed <= 180
+                            ) {
+                              updateCustomDayOverride(
+                                targetDay,
+                                (prev) => ({ ...prev, durasi_jp_menit: Math.round(parsed) }),
+                                false
+                              );
+                            }
+                          }}
+                          onBlur={() => commitCustomDurasiInput(targetDay, customDurasiInput)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              commitCustomDurasiInput(targetDay, customDurasiInput);
+                            }
+                          }}
+                          className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-mono tabular-nums text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                        />
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor={`tt-custom-jp-${targetDay}`}
+                          className="block text-xs font-medium text-slate-700 mb-1"
+                        >
+                          Jumlah Jam / Hari ({targetDay})
+                        </label>
+                        <input
+                          id={`tt-custom-jp-${targetDay}`}
+                          data-testid={`custom-jp-${targetDay}`}
+                          type="number"
+                          min={1}
+                          max={16}
+                          value={customJumlahJpInput}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setCustomJumlahJpInput(val);
+                            const parsed = Number(val);
+                            if (
+                              val.trim() !== '' &&
+                              Number.isFinite(parsed) &&
+                              parsed >= 1 &&
+                              parsed <= 16
+                            ) {
+                              updateCustomDayOverride(
+                                targetDay,
+                                (prev) => ({ ...prev, jumlah_jp: Math.round(parsed) }),
+                                false
+                              );
+                            }
+                          }}
+                          onBlur={() => commitCustomJumlahJpInput(targetDay, customJumlahJpInput)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              commitCustomJumlahJpInput(targetDay, customJumlahJpInput);
+                            }
+                          }}
+                          className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-mono tabular-nums text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Custom Day Breaks */}
+                    <div className="space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Coffee className="h-4 w-4 text-amber-600" aria-hidden="true" />
+                          <span className="text-xs font-semibold text-slate-800">
+                            Jam Istirahat Khusus Hari {targetDay}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          data-testid={`btn-add-break-${targetDay}`}
+                          onClick={() => handleAddCustomBreak(targetDay)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-amber-200 bg-amber-50 text-xs font-semibold text-amber-800 hover:bg-amber-100 transition-colors whitespace-nowrap"
+                        >
+                          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Tambah Istirahat {targetDay}</span>
+                        </button>
+                      </div>
+
+                      {effBell.istirahat.length === 0 ? (
+                        <p className="text-xs text-slate-500">
+                          Tidak ada jam istirahat pada Hari {targetDay}. Klik <strong>Tambah Istirahat {targetDay}</strong> jika diperlukan.
+                        </p>
+                      ) : (
+                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                          {effBell.istirahat.map((brk, idx) => (
+                            <div
+                              key={brk.id}
+                              data-testid={`custom-break-${targetDay}-${idx + 1}`}
+                              className="flex flex-col gap-2 rounded-xl border border-amber-200/80 bg-white p-3 min-w-0"
+                            >
+                              <div className="flex items-center justify-between gap-2 min-w-0">
+                                <input
+                                  type="text"
+                                  aria-label={`Nama istirahat ${targetDay} ${idx + 1}`}
+                                  value={brk.label}
+                                  onChange={(e) =>
+                                    handleCustomBreakChange(targetDay, brk.id, {
+                                      label: e.target.value,
+                                    })
+                                  }
+                                  className="flex-1 min-w-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800 focus:border-indigo-500 focus:outline-none"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveCustomBreak(targetDay, brk.id)}
+                                  aria-label={`Hapus ${brk.label} ${targetDay}`}
+                                  title={`Hapus ${brk.label}`}
+                                  className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors shrink-0"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                </button>
+                              </div>
+                              <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 min-w-0">
+                                <input
+                                  type="time"
+                                  aria-label={`Jam mulai ${brk.label} ${targetDay}`}
+                                  value={brk.jam_mulai}
+                                  onChange={(e) =>
+                                    handleCustomBreakChange(targetDay, brk.id, {
+                                      jam_mulai: e.target.value,
+                                    })
+                                  }
+                                  className="w-full min-w-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900 focus:border-indigo-500 focus:outline-none"
+                                />
+                                <span className="text-[11px] font-medium text-slate-500 shrink-0">
+                                  s.d.
+                                </span>
+                                <input
+                                  type="time"
+                                  aria-label={`Jam selesai ${brk.label} ${targetDay}`}
+                                  value={brk.jam_selesai}
+                                  onChange={(e) =>
+                                    handleCustomBreakChange(targetDay, brk.id, {
+                                      jam_selesai: e.target.value,
+                                    })
+                                  }
+                                  className="w-full min-w-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900 focus:border-indigo-500 focus:outline-none"
+                                />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
           {breakValidationError && (
             <p
               role="alert"
@@ -1106,22 +1718,26 @@ export function TimetableMatrixView({
             >
               Semua Hari ({schoolDays.length})
             </button>
-            {schoolDays.map((day) => (
-              <button
-                key={day}
-                type="button"
-                role="tab"
-                aria-selected={filterDay === day}
-                onClick={() => setFilterDay(day)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                  filterDay === day
-                    ? 'bg-white text-indigo-700 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {day}
-              </button>
-            ))}
+            {schoolDays.map((day) => {
+              const dayBell = getEffectiveDayBellConfig(draft, day);
+              return (
+                <button
+                  key={day}
+                  type="button"
+                  role="tab"
+                  aria-selected={filterDay === day}
+                  onClick={() => setFilterDay(day)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    filterDay === day
+                      ? 'bg-white text-indigo-700 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {day}
+                  {dayBell.isCustom ? ` (${dayBell.jumlah_jp} JP)` : ''}
+                </button>
+              );
+            })}
           </div>
 
           <form onSubmit={handleAddCustomClass} className="flex items-center gap-2">
@@ -1195,6 +1811,9 @@ export function TimetableMatrixView({
                     setJamMulaiInput(fresh.jam_mulai_sekolah);
                     setDurasiInput(String(fresh.durasi_jp_menit));
                     setJumlahJpInput(String(fresh.jumlah_jp));
+                    if (activeBellTab !== 'default') {
+                      syncCustomDayInputs(activeBellTab, fresh);
+                    }
                     setHasUnsavedChanges(false);
                     setExternalSyncPending(false);
                     setBreakValidationError(null);
@@ -1256,8 +1875,11 @@ export function TimetableMatrixView({
             </thead>
 
             <tbody className="divide-y divide-slate-200/70">
-              {visibleDays.map((hari, dayIdx) =>
-                dailySlots.map((slot, slotIdx) => {
+              {visibleDays.map((hari, dayIdx) => {
+                const daySlots = slotsByDay[hari] || [];
+                const dayBell = getEffectiveDayBellConfig(draft, hari);
+
+                return daySlots.map((slot, slotIdx) => {
                   const isFirstOfDay = slotIdx === 0;
                   const dayBorderTop =
                     isFirstOfDay && dayIdx > 0 ? 'border-t-2 border-t-slate-300' : '';
@@ -1266,14 +1888,20 @@ export function TimetableMatrixView({
                     return (
                       <tr
                         key={`${hari}-brk-${slot.breakId}`}
+                        data-day-row={hari}
                         className={`bg-amber-50/70 ${dayBorderTop}`}
                       >
                         {isFirstOfDay && (
                           <td
-                            rowSpan={dailySlots.length}
+                            rowSpan={daySlots.length}
                             className="py-3 px-3.5 font-bold text-slate-900 bg-white border-r border-slate-200/80 align-top whitespace-nowrap"
                           >
-                            {hari}
+                            <div>{hari}</div>
+                            {dayBell.isCustom && (
+                              <div className="mt-1 text-[10px] font-semibold text-indigo-700">
+                                {dayBell.jumlah_jp} JP · Khusus
+                              </div>
+                            )}
                           </td>
                         )}
                         <td className="py-2.5 px-3 text-center font-semibold text-amber-800 border-r border-amber-200/70 whitespace-nowrap">
@@ -1295,14 +1923,20 @@ export function TimetableMatrixView({
                   return (
                     <tr
                       key={`${hari}-jp-${slot.jamKe}`}
+                      data-day-row={hari}
                       className={`hover:bg-slate-50/50 transition-colors ${dayBorderTop}`}
                     >
                       {isFirstOfDay && (
                         <td
-                          rowSpan={dailySlots.length}
+                          rowSpan={daySlots.length}
                           className="py-3 px-3.5 font-bold text-slate-900 bg-white border-r border-slate-200/80 align-top whitespace-nowrap"
                         >
-                          {hari}
+                          <div>{hari}</div>
+                          {dayBell.isCustom && (
+                            <div className="mt-1 text-[10px] font-semibold text-indigo-700">
+                              {dayBell.jumlah_jp} JP · Khusus
+                            </div>
+                          )}
                         </td>
                       )}
                       <td className="py-2.5 px-3 text-center font-mono tabular-nums font-semibold text-slate-700 border-r border-slate-200/70 whitespace-nowrap">
@@ -1413,8 +2047,8 @@ export function TimetableMatrixView({
                       })}
                     </tr>
                   );
-                })
-              )}
+                });
+              })}
             </tbody>
           </table>
         </div>
@@ -1622,7 +2256,10 @@ export function TimetableMatrixView({
 
                     const nextDraft: TimetableConfig = {
                       ...draft,
-                      jumlah_hari: importPreview.hasSaturday ? 6 : draft.jumlah_hari,
+                      jumlah_hari:
+                        importPreview.hasSaturday && draft.jumlah_hari < 6
+                          ? 6
+                          : draft.jumlah_hari,
                       jumlah_jp: Math.max(draft.jumlah_jp, Math.min(16, importPreview.maxJp)),
                       custom_classes: Array.from(mergedClassesSet),
                       cells: nextCells,
@@ -1632,6 +2269,9 @@ export function TimetableMatrixView({
                     setJamMulaiInput(nextDraft.jam_mulai_sekolah);
                     setDurasiInput(String(nextDraft.durasi_jp_menit));
                     setJumlahJpInput(String(nextDraft.jumlah_jp));
+                    if (activeBellTab !== 'default') {
+                      syncCustomDayInputs(activeBellTab, nextDraft);
+                    }
                     persistAndSyncDraft(nextDraft, nextClassesList, false);
                     setImportModalOpen(false);
                     setImportPreview(null);

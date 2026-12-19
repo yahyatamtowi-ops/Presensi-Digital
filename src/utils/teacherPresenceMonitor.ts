@@ -14,7 +14,7 @@ import {
   parseTimeToMinutes,
   resolveItemAcademicYear,
 } from './attendanceLogic';
-import { generateDailyTimeSlots } from './timetableLogic';
+import { generateTimeSlotsForDay } from './timetableLogic';
 import { normalizeSemester } from './subjectAttendance';
 
 export type TeacherSessionPresenceStatus = 'hadir' | 'kosong' | 'belum_mulai';
@@ -226,14 +226,11 @@ export function buildTeacherPresenceMonitorReport(params: {
     return recYear === activeYear;
   });
 
-  // Resolve daily lesson slots from active timetableConfig (if available)
+  // Resolve daily lesson slots for this specific day of week from active timetableConfig (if available)
   const lessonSlots = timetableConfig
-    ? generateDailyTimeSlots({
-        jam_mulai_sekolah: timetableConfig.jam_mulai_sekolah,
-        durasi_jp_menit: timetableConfig.durasi_jp_menit,
-        jumlah_jp: timetableConfig.jumlah_jp,
-        istirahat: timetableConfig.istirahat,
-      }).filter((s): s is Extract<typeof s, { kind: 'lesson' }> => s.kind === 'lesson')
+    ? generateTimeSlotsForDay(timetableConfig, dayName).filter(
+        (s): s is Extract<typeof s, { kind: 'lesson' }> => s.kind === 'lesson'
+      )
     : [];
 
   const sessions: MonitoredLessonSession[] = daySchedules.map((sc, idx) => {
